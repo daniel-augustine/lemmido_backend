@@ -2,6 +2,7 @@ import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { pool } from "@lemmido/db";
+import { startBookingDeadlineJob } from "./expiry-job.ts";
 import { adminRoutes } from "./routes/admin.ts";
 import { bookingRoutes } from "./routes/bookings.ts";
 import { staycationRoutes } from "./routes/staycations.ts";
@@ -50,4 +51,6 @@ serve({ fetch: app.fetch, port: PORT }, async (info) => {
   } catch (error) {
     console.error(`  database: NOT reachable (${(error as Error).message}). Is Docker running? Try: docker compose up -d`);
   }
+
+  startBookingDeadlineJob();
 });

@@ -71,6 +71,19 @@ async function loadTasks(
   return tasksByHelper;
 }
 
+// Locks the helper's users row for the rest of the transaction (R8), so two
+// assignments to the same helper run one after the other and each re-check
+// sees the other's booking. Returns false when the id isn't an active helper.
+export async function lockActiveHelper(executor: Executor, helperId: string): Promise<boolean> {
+  const [helper] = await executor
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.id, helperId), eq(users.role, "employee"), isNull(users.deactivatedAt)))
+    .for("update")
+    .limit(1);
+  return helper !== undefined;
+}
+
 // Why this helper can't take the candidate task. Empty = they can.
 export async function checkHelperAvailability(
   helperId: string,

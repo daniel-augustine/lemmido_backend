@@ -1,5 +1,7 @@
 import type { Context } from "hono";
 import { jwtVerify, SignJWT } from "jose";
+import { eq } from "drizzle-orm";
+import { db, users } from "@lemmido/db";
 
 // The web app signs a short-lived token for the signed-in user (lemmido_frontend
 // src/app/api/rt-token) with the same JWT_SECRET; its subject is their users.id.
@@ -9,9 +11,8 @@ function secret() {
   return new TextEncoder().encode(value);
 }
 
-// The signed-in user's id from the `Authorization: Bearer <token>` header,
-// or null when there's no valid token
-export async function signedInUserId(c: Context): Promise<string | null> {
+// The subject from a valid `Authorization: Bearer <token>` header, or null
+async function signedInSubject(c: Context): Promise<string | null> {
   const token = c.req.header("authorization")?.match(/^Bearer (.+)$/)?.[1];
   if (!token) return null;
   try {
@@ -20,6 +21,30 @@ export async function signedInUserId(c: Context): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+// The signed-in user's id from the `Authorization: Bearer <token>` header,
+// or null when there's no valid token
+export async function signedInUserId(c: Context): Promise<string | null> {
+  return signedInSubject(c);
+}
+
+// The signed-in admin's id, or null. Unlike signedInUserId this also checks the
+// user's role, so admin routes can trust the caller is actually an admin.
+export async function signedInAdminId(c: Context): Promise<string | null> {
+  const userId = await signedInSubject(c);
+  return userId && (await userIsAdmin(userId)) ? userId : null;
+}
+
+// Whether this user is an active admin. The token only carries the user id, so
+// the role comes from the database (and a role change applies immediately).
+export async function userIsAdmin(userId: string): Promise<boolean> {
+  const [user] = await db
+    .select({ role: users.role, deactivatedAt: users.deactivatedAt })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return user?.role === "admin" && user.deactivatedAt === null;
 }
 
 // How long a tracking token works: long enough to keep watching through a job

@@ -48,7 +48,7 @@ export type Quote =
   | { approvalMode: "admin"; reason: string };
 
 // The rate charged for time at the destination, per service type
-const ON_SITE_KIND: Record<string, RateKind> = {
+export const ON_SITE_KIND: Record<string, RateKind> = {
   driver: "waiting_hour",
   companion: "service_hour",
 };
