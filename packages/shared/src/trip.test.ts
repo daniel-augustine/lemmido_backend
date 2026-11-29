@@ -180,3 +180,18 @@ test("jobWindow is the window a one-day booking saves, so listed times match wha
   assert.equal(window.start.toISOString(), new Date("2026-12-01T09:00:00+05:30").toISOString());
   assert.equal(window.end.toISOString(), new Date("2026-12-01T14:00:00+05:30").toISOString());
 });
+
+test("jobMinutes is the job window's length, so the 9 h limit matches what helpers are checked for", () => {
+  // Leaves base 40 min before the pickup: 8 h 50 min of task from 09:20 runs 09:00–18:30
+  const legs = [
+    { distanceMeters: 1000, durationSeconds: 40 * 60 },
+    { distanceMeters: 1000, durationSeconds: 60 * 60 },
+    { distanceMeters: 1000, durationSeconds: 60 * 60 },
+  ];
+  const trip = tripFromLegs(legs, 6 * 60 + 10);
+  assert.equal(trip.taskMinutes, 8 * 60 + 50);
+  assert.equal(trip.jobMinutes, 9 * 60 + 30);
+  const pickup = new Date("2026-12-02T04:30:00Z");
+  const window = jobWindow(pickup, trip.leaveBaseMinutes * 60_000, trip.taskMinutes * 60_000);
+  assert.equal((window.end.getTime() - window.start.getTime()) / 60_000, trip.jobMinutes);
+});

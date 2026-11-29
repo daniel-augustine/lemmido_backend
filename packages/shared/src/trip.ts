@@ -4,6 +4,7 @@
 // is part of the job.
 
 import type { VehicleSource } from "./pricing.ts";
+import { jobWindowMs } from "./booking-times.ts";
 
 // One driving leg, as the route lookup returns it
 export type Leg = { distanceMeters: number; durationSeconds: number };
@@ -18,6 +19,9 @@ export type Trip = {
   // Driving plus the time at the destination: what the helper's availability
   // is checked for (the backend rounds it up to 30 min, R1)
   taskMinutes: number;
+  // How long the job keeps the helper busy, base to base, on the slot grid
+  // (jobWindowMs): what the 9 h limit is checked against
+  jobMinutes: number;
 };
 
 // Whether the helper brings the customer back to the pickup. A driver in the
@@ -47,6 +51,7 @@ export function tripFromLegs(legs: Leg[], onSiteMinutes: number): Trip {
     driveMinutes,
     leaveBaseMinutes: legs[0]!.durationSeconds / 60,
     taskMinutes: driveMinutes + onSiteMinutes,
+    jobMinutes: jobWindowMs(legs[0]!.durationSeconds * 1000, (driveMinutes + onSiteMinutes) * MINUTE_MS) / MINUTE_MS,
   };
 }
 

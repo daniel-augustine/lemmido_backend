@@ -1,7 +1,7 @@
 // Pricing a driver or companion booking from its service's rates (service_rates).
 // Amounts are integer minor units (paise for INR), all in the booking's currency.
 
-import { MAX_TASK_MS, roundUpToSlot } from "./booking-times.ts";
+import { jobWindowMs, MAX_TASK_MS, roundUpToSlot } from "./booking-times.ts";
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -30,6 +30,9 @@ export type QuoteRequest = PriceRequest & {
   autoPriced: boolean;
   // How many days the job runs over: more than one is priced by an admin
   days: number;
+  // How long before the pickup the helper leaves base (the trip's leaveBaseMinutes).
+  // It shifts the job window off the grid, so it counts towards the 9 h limit
+  leaveBaseMinutes?: number;
 };
 
 export type Quote =
@@ -103,7 +106,10 @@ export function priceBooking(request: PriceRequest): Quote {
 export function quoteBooking(request: QuoteRequest): Quote {
   if (!request.autoPriced) return { approvalMode: "admin", reason: "This service is priced by an admin" };
   if (request.days > 1) return { approvalMode: "admin", reason: "Trips over more than one day are priced by an admin" };
-  const effortMs = roundUpToSlot((request.driveMinutes + request.onSiteMinutes) * MINUTE_MS);
+  const effortMs = jobWindowMs(
+    (request.leaveBaseMinutes ?? 0) * MINUTE_MS,
+    (request.driveMinutes + request.onSiteMinutes) * MINUTE_MS,
+  );
   if (effortMs > MAX_TASK_MS) {
     return { approvalMode: "admin", reason: `The job takes more than ${MAX_TASK_MS / HOUR_MS} hours` };
   }

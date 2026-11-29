@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  checkAssignment,
   checkDailyCap,
   checkGap,
   checkSchedule,
@@ -300,4 +301,22 @@ test("R5 break: other runs of work don't affect the candidate's", () => {
 test("R5: a sixth 8h day breaks the cap and the break", () => {
   const tasks = daily(["01", "02", "03", "04", "05"], "08:00", "16:00");
   assert.deepEqual(rulesBroken(at(undefined, "06 08:00", "06 16:00"), tasks), ["R5", "R5"]);
+});
+
+test("checkAssignment: a job over the limits only needs 8h free either side", () => {
+  const long = { bookingId: "new", start: new Date("2026-12-05T03:30:00Z"), end: new Date("2026-12-07T13:30:00Z") };
+  assert.ok(checkSchedule(long, []).length > 0);
+  assert.deepEqual(checkAssignment(long, []), []);
+  const before = { bookingId: "b1", start: new Date("2026-12-04T15:00:00Z"), end: new Date("2026-12-04T19:30:00Z") };
+  assert.deepEqual(checkAssignment(long, [before]), []);
+  const tooClose = { bookingId: "b2", start: new Date("2026-12-07T16:00:00Z"), end: new Date("2026-12-07T18:00:00Z") };
+  assert.deepEqual(checkAssignment(long, [before, tooClose]).map((v) => v.bookingId), ["b2"]);
+  // Its own old slot (reassigning) doesn't count
+  assert.deepEqual(checkAssignment(long, [{ ...long, start: new Date("2026-12-05T02:00:00Z") }]), []);
+});
+
+test("checkAssignment: a normal job is checked against every rule", () => {
+  const job = { start: new Date("2026-12-05T03:30:00Z"), end: new Date("2026-12-05T06:30:00Z") };
+  const other = { bookingId: "b1", start: new Date("2026-12-05T06:00:00Z"), end: new Date("2026-12-05T08:00:00Z") };
+  assert.deepEqual(checkAssignment(job, [other]), checkSchedule(job, [other]));
 });
