@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { priceBooking } from "./pricing.ts";
-import { bookingTimes, hasOnSiteTime, isRoundTrip, tripFromLegs } from "./trip.ts";
+import { bookingTimes, hasOnSiteTime, isRoundTrip, jobWindow, tripFromLegs } from "./trip.ts";
 
 // Thiruvalla base → Chengannur (pickup) → Kottayam → back to Thiruvalla
 const LEGS = [
@@ -161,4 +161,22 @@ test("booking times: a job over several days ends on its last day", () => {
   assert.equal(times.endsAt.toISOString(), "2026-12-03T07:30:00.000Z");
   assert.equal(times.effortHrs, 51.5);
   assert.equal(times.blockedUntil.getTime() - times.endsAt.getTime(), 8 * 60 * 60 * 1000);
+});
+
+test("jobWindow is the window a one-day booking saves, so listed times match what submit checks", () => {
+  // 37 min 20 s to the pickup, then 61 min 10 s and 42 min 5 s, with 2 h on site
+  const legs = [
+    { distanceMeters: 20_000, durationSeconds: 2240 },
+    { distanceMeters: 30_000, durationSeconds: 3670 },
+    { distanceMeters: 25_000, durationSeconds: 2525 },
+  ];
+  const trip = tripFromLegs(legs, 120);
+  const pickup = new Date("2026-12-01T10:00:00+05:30");
+  const saved = bookingTimes(pickup, trip, 120);
+  // As the frontend sends them: the trip's minutes, unrounded
+  const window = jobWindow(pickup, Math.round(trip.leaveBaseMinutes * 60_000), Math.round(trip.taskMinutes * 60_000));
+  assert.deepEqual(window, { start: saved.jobStartsAt, end: saved.endsAt });
+  // Leaves base at 09:22:40, so the job starts at 09:00; back at 13:43:15, so it ends at 14:00
+  assert.equal(window.start.toISOString(), new Date("2026-12-01T09:00:00+05:30").toISOString());
+  assert.equal(window.end.toISOString(), new Date("2026-12-01T14:00:00+05:30").toISOString());
 });
