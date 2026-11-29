@@ -244,6 +244,7 @@ async function workOutTrip({ serviceId, vehicleSource, from, to, roundTrip, days
     vehicleSource,
     distanceKm: trip.distanceKm,
     driveMinutes: trip.driveMinutes,
+    leaveBaseMinutes: trip.leaveBaseMinutes,
     onSiteMinutes,
     rates,
   });

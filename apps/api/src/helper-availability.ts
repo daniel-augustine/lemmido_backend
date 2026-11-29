@@ -2,7 +2,7 @@ import { and, asc, eq, gt, inArray, isNull, lt, ne } from "drizzle-orm";
 import { bookings, bookingsAreOpen, db, users } from "@lemmido/db";
 import {
   BUSINESS_TIMEZONE,
-  checkSchedule,
+  checkAssignment,
   jobWindow,
   MIN_NOTICE_HOURS,
   nextDay,
@@ -72,7 +72,8 @@ async function loadTasks(
   return tasksByHelper;
 }
 
-// Why this helper can't take the candidate task. Empty = they can.
+// Why this helper can't take the candidate task. Empty = they can. A job over the
+// limits (an admin's) only needs the helper free 8h either side (checkAssignment).
 export async function checkHelperAvailability(
   helperId: string,
   candidate: Task,
@@ -85,7 +86,7 @@ export async function checkHelperAvailability(
     new Date(candidate.end.getTime() + LOOKAROUND_MS),
     candidate.bookingId,
   );
-  return checkSchedule(candidate, tasksByHelper.get(helperId) ?? []);
+  return checkAssignment(candidate, tasksByHelper.get(helperId) ?? []);
 }
 
 // The active helpers who can take the candidate task, lowest user id first
@@ -99,7 +100,7 @@ export async function findAvailableHelpers(candidate: Task, executor: Executor =
     candidate.bookingId,
   );
   return helpers.filter(
-    (helper) => checkSchedule(candidate, tasksByHelper.get(helper.id) ?? []).length === 0,
+    (helper) => checkAssignment(candidate, tasksByHelper.get(helper.id) ?? []).length === 0,
   );
 }
 
@@ -145,7 +146,7 @@ export async function freeStartTimes(
       const start = zonedTimeToUtc(day, time, BUSINESS_TIMEZONE);
       if (start.getTime() < earliestStart) continue;
       const candidate = jobWindow(start, leadMs, taskMs);
-      if (nearby.some((tasks) => checkSchedule(candidate, tasks).length === 0)) {
+      if (nearby.some((tasks) => checkAssignment(candidate, tasks).length === 0)) {
         times.push(time);
         if (firstOnly) break;
       }

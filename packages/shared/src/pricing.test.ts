@@ -132,3 +132,9 @@ test("a trip over more than one day goes to an admin, without a price", () => {
     reason: "Trips over more than one day are priced by an admin",
   });
 });
+
+test("a job whose window, leaving base off the half hour, runs over 9 h goes to an admin", () => {
+  const request = { ...SHORT_DRIVE, driveMinutes: 160, onSiteMinutes: 370, autoPriced: true, days: 1 };
+  assert.equal(quoteBooking(request).approvalMode, "auto");
+  assert.equal(quoteBooking({ ...request, leaveBaseMinutes: 40 }).approvalMode, "admin");
+});

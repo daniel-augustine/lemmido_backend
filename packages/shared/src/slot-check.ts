@@ -202,3 +202,23 @@ export function checkSchedule(candidate: Task, tasks: Task[]): Violation[] {
     ...checkWeeklyRest(candidate, tasks),
   ];
 }
+
+// Whether a helper can take the candidate, for listing free times and helpers and
+// for assigning one. A normal job is checked against every rule (checkSchedule).
+// A job over the limits on its own (over 9h base to base, or over several days)
+// can't pass R3–R5 for anyone, so it's only booked through an admin, who prices it
+// and accepts the long day. It's then its own shift: the helper needs at least
+// SHIFT_BREAK_MS (8h) with no other task before it starts and after it ends, the
+// same rest bookingTimes keeps after a long job (blockedUntil).
+export function checkAssignment(candidate: Task, tasks: Task[]): Violation[] {
+  if (checkSchedule(candidate, []).length === 0) return checkSchedule(candidate, tasks);
+  const start = candidate.start.getTime();
+  const end = candidate.end.getTime();
+  return othersThan(candidate, tasks)
+    .filter((task) => task.start.getTime() < end + SHIFT_BREAK_MS && task.end.getTime() > start - SHIFT_BREAK_MS)
+    .map((task) => ({
+      rule: "R4" as const,
+      bookingId: task.bookingId,
+      message: `A job over the limits needs ${hours(SHIFT_BREAK_MS)} free either side, but ${task.start.toISOString()} to ${task.end.toISOString()} is within it`,
+    }));
+}
