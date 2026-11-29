@@ -15,6 +15,16 @@ export function roundUpToSlot(ms: number) {
   return Math.ceil(ms / SLOT_MS) * SLOT_MS;
 }
 
+// How long a one-day job keeps its helper busy, base to base, on the slot grid: the
+// length of jobWindow (trip.ts) for any pickup on the grid. Leaving base `leadMs`
+// before the pickup can start the window up to 30 min early, so this can be more than
+// roundUpToSlot(taskMs). It's what the 9 h limit is checked against, so a job that
+// fits it can always be offered times (a longer window breaks R3 for every helper).
+export function jobWindowMs(leadMs: number, taskMs: number) {
+  const leave = -leadMs;
+  return Math.ceil((leave + taskMs) / SLOT_MS) * SLOT_MS - Math.floor(leave / SLOT_MS) * SLOT_MS;
+}
+
 // HH:MM on the :00/:30 grid, e.g. "08:00", "19:30"
 export function isSlotTime(time: string) {
   return /^([01]\d|2[0-3]):(00|30)$/.test(time);

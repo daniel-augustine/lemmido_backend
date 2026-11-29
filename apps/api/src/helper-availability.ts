@@ -2,7 +2,8 @@ import { and, asc, eq, gt, inArray, isNull, lt, ne } from "drizzle-orm";
 import { bookings, bookingsAreOpen, db, users } from "@lemmido/db";
 import {
   BUSINESS_TIMEZONE,
-  checkSchedule,
+  checkAssignment,
+  jobWindow,
   MIN_NOTICE_HOURS,
   nextDay,
   SLOT_TIMES,
@@ -97,7 +98,7 @@ export async function checkHelperAvailability(
     new Date(candidate.end.getTime() + LOOKAROUND_MS),
     candidate.bookingId,
   );
-  return checkSchedule(candidate, tasksByHelper.get(helperId) ?? []);
+  return checkAssignment(candidate, tasksByHelper.get(helperId) ?? []);
 }
 
 // The active helpers who can take the candidate task, lowest user id first
@@ -111,19 +112,20 @@ export async function findAvailableHelpers(candidate: Task, executor: Executor =
     candidate.bookingId,
   );
   return helpers.filter(
-    (helper) => checkSchedule(candidate, tasksByHelper.get(helper.id) ?? []).length === 0,
+    (helper) => checkAssignment(candidate, tasksByHelper.get(helper.id) ?? []).length === 0,
   );
 }
 
-// Business-local start times (HH:MM) on each day from `fromDay` to `toDay` (YYYY-MM-DD,
-// both included) when at least one helper could take a task of `taskMs`. Times inside
-// the notice period are left out. With `firstOnly`, stops at each day's first free time,
+// Business-local pickup times (HH:MM) on each day from `fromDay` to `toDay` (YYYY-MM-DD,
+// both included) when at least one helper could take the job: free from leaving base
+// (`leadMs` before the pickup) for `taskMs`, the same window saving the booking checks
+// (jobWindow). Times inside the notice period are left out. With `firstOnly`, stops at each day's first free time,
 // which is all the calendar needs to know a day can be picked.
 // Showing a time doesn't hold a helper: submit and assignment check again.
 export async function freeStartTimes(
   fromDay: string,
   toDay: string,
-  taskMs: number,
+  { taskMs, leadMs = 0 }: { taskMs: number; leadMs?: number },
   { firstOnly = false, executor = db }: { firstOnly?: boolean; executor?: Executor } = {},
 ) {
   const rangeStart = zonedTimeToUtc(fromDay, "00:00", BUSINESS_TIMEZONE).getTime();
@@ -133,7 +135,7 @@ export async function freeStartTimes(
   const tasksByHelper = await loadTasks(
     executor,
     helpers.map((helper) => helper.id),
-    new Date(rangeStart - LOOKAROUND_MS),
+    new Date(rangeStart - leadMs - LOOKAROUND_MS),
     new Date(rangeEnd + taskMs + LOOKAROUND_MS),
   );
   const earliestStart = Date.now() + MIN_NOTICE_HOURS * 60 * 60 * 1000;
@@ -146,7 +148,7 @@ export async function freeStartTimes(
     const nearby = [...tasksByHelper.values()].map((tasks) =>
       tasks.filter(
         (task) =>
-          task.end.getTime() > dayStart - LOOKAROUND_MS &&
+          task.end.getTime() > dayStart - leadMs - LOOKAROUND_MS &&
           task.start.getTime() < dayStart + DAY_MS + taskMs + LOOKAROUND_MS,
       ),
     );
@@ -155,8 +157,8 @@ export async function freeStartTimes(
     for (const time of SLOT_TIMES) {
       const start = zonedTimeToUtc(day, time, BUSINESS_TIMEZONE);
       if (start.getTime() < earliestStart) continue;
-      const candidate = { start, end: new Date(start.getTime() + taskMs) };
-      if (nearby.some((tasks) => checkSchedule(candidate, tasks).length === 0)) {
+      const candidate = jobWindow(start, leadMs, taskMs);
+      if (nearby.some((tasks) => checkAssignment(candidate, tasks).length === 0)) {
         times.push(time);
         if (firstOnly) break;
       }
