@@ -13,6 +13,7 @@ import {
   MAX_TRIP_DAYS,
   MIN_NOTICE_HOURS,
   quoteBooking,
+  jobWindow,
   roundUpToSlot,
   tripFromLegs,
   zonedTimeToUtc,
@@ -40,16 +41,28 @@ function parseDay(value: string | undefined) {
   return time;
 }
 
-// Task time in ms from a taskMinutes value (service + travel), rounded up to the next
-// 30 min (R1), or an error message
+// Task time in ms from a taskMinutes value (all the driving + the time at the
+// destination, as the trip gives it), or an error message. jobWindow puts the job
+// on the 30 min grid (R1), so it isn't rounded here.
 function parseTaskMinutes(value: unknown): number | string {
   const minutes = typeof value === "string" ? Number(value) : value;
   if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0) {
     return "taskMinutes must be a number of minutes above 0";
   }
-  const taskMs = roundUpToSlot(minutes * 60 * 1000);
-  if (taskMs > MAX_TASK_MS) return `A task can last at most ${MAX_TASK_MS / 3_600_000} hours`;
+  const taskMs = Math.round(minutes * 60 * 1000);
+  if (roundUpToSlot(taskMs) > MAX_TASK_MS) return `A task can last at most ${MAX_TASK_MS / 3_600_000} hours`;
   return taskMs;
+}
+
+// How long before the pickup the helper leaves base (the trip's leaveBaseMinutes), in
+// ms, or an error message. Optional: without it the job is checked from the pickup.
+function parseLeadMinutes(value: unknown): number | string {
+  if (value === undefined) return 0;
+  const minutes = typeof value === "string" ? Number(value) : value;
+  if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes < 0) {
+    return "leadMinutes must be a number of minutes, 0 or more";
+  }
+  return Math.round(minutes * 60 * 1000);
 }
 
 // Checks a from/to range of YYYY-MM-DD days: their timestamps, or an error message
@@ -105,7 +118,7 @@ bookingRoutes.get("/full-dates", async (c) => {
   return c.json({ fullDates: rows.map((row) => row.day) });
 });
 
-// GET /bookings/unavailable-dates?from=YYYY-MM-DD&to=YYYY-MM-DD&taskMinutes=150
+// GET /bookings/unavailable-dates?from=YYYY-MM-DD&to=YYYY-MM-DD&taskMinutes=150&leadMinutes=40
 // → { unavailableDates: ["2026-11-20", ...] }: the days in that range (both ends included)
 // with no start time when any helper could take a task this long under the scheduling
 // rules (slot_check.md R2–R5), counting the notice period. Days are India time.
@@ -116,32 +129,38 @@ bookingRoutes.get("/unavailable-dates", async (c) => {
   if (typeof range === "string") return c.json({ error: range }, 400);
   const taskMs = parseTaskMinutes(c.req.query("taskMinutes"));
   if (typeof taskMs === "string") return c.json({ error: taskMs }, 400);
+  const leadMs = parseLeadMinutes(c.req.query("leadMinutes"));
+  if (typeof leadMs === "string") return c.json({ error: leadMs }, 400);
 
-  const freeTimes = await freeStartTimes(from!, to!, taskMs, { firstOnly: true });
+  const freeTimes = await freeStartTimes(from!, to!, { taskMs, leadMs }, { firstOnly: true });
   const unavailableDates = [...freeTimes].filter(([, times]) => times.length === 0).map(([day]) => day);
   return c.json({ unavailableDates });
 });
 
-// GET /bookings/available-times?date=YYYY-MM-DD&taskMinutes=150
-// → { times: ["08:00", "09:00", ...] }: India-time start times on that day, on the
-// :00/:30 grid (R1), when at least one helper could take a task this long.
+// GET /bookings/available-times?date=YYYY-MM-DD&taskMinutes=150&leadMinutes=40
+// → { times: ["08:00", "09:00", ...] }: India-time pickup times on that day when at
+// least one helper is free for the whole job, base to base: leadMinutes (the trip's
+// leaveBaseMinutes) before the pickup, for taskMinutes. That's the window saving the
+// booking checks, so a listed time is one that can be booked.
 bookingRoutes.get("/available-times", async (c) => {
   const date = c.req.query("date");
   if (parseDay(date) === null) return c.json({ error: "date must be a date written as YYYY-MM-DD" }, 400);
   const taskMs = parseTaskMinutes(c.req.query("taskMinutes"));
   if (typeof taskMs === "string") return c.json({ error: taskMs }, 400);
+  const leadMs = parseLeadMinutes(c.req.query("leadMinutes"));
+  if (typeof leadMs === "string") return c.json({ error: leadMs }, 400);
 
-  const freeTimes = await freeStartTimes(date!, date!, taskMs);
+  const freeTimes = await freeStartTimes(date!, date!, { taskMs, leadMs });
   return c.json({ times: freeTimes.get(date!) ?? [] });
 });
 
-// POST /bookings/check-availability  { date: "YYYY-MM-DD", time: "HH:MM", taskMinutes: 150 }
+// POST /bookings/check-availability  { date: "YYYY-MM-DD", time: "HH:MM", taskMinutes: 150, leadMinutes?: 40 }
 // → { available: true } when at least one helper can take it now. Run on submit,
 // since the last free helper may have been taken after the time was shown.
 // It doesn't hold the helper: assignment checks again in its own transaction (R8).
 bookingRoutes.post("/check-availability", async (c) => {
   const body = await c.req.json().catch(() => null);
-  const { date, time, taskMinutes } = (body ?? {}) as Record<string, unknown>;
+  const { date, time, taskMinutes, leadMinutes } = (body ?? {}) as Record<string, unknown>;
   if (typeof date !== "string" || parseDay(date) === null) {
     return c.json({ error: "date must be a date written as YYYY-MM-DD" }, 400);
   }
@@ -151,18 +170,20 @@ bookingRoutes.post("/check-availability", async (c) => {
   }
   const taskMs = parseTaskMinutes(taskMinutes);
   if (typeof taskMs === "string") return c.json({ error: taskMs }, 400);
+  const leadMs = parseLeadMinutes(leadMinutes);
+  if (typeof leadMs === "string") return c.json({ error: leadMs }, 400);
 
   const start = zonedTimeToUtc(date, time, BUSINESS_TIMEZONE);
   if (start.getTime() - Date.now() < MIN_NOTICE_HOURS * 60 * 60 * 1000) {
     return c.json({ error: `Bookings have to start at least ${MIN_NOTICE_HOURS} hours from now` }, 400);
   }
 
-  const helpers = await findAvailableHelpers({ start, end: new Date(start.getTime() + taskMs) });
+  const helpers = await findAvailableHelpers(jobWindow(start, leadMs, taskMs));
   return c.json({ available: helpers.length > 0 });
 });
 
 // The details a trip and its price are worked out from, or an error message.
-// onSiteMinutes is the driver's waiting time or the companion's service time.
+// onSiteMinutes is the driver's waiting time or the companion's service time, in whole hours.
 // roundTrip (default false) asks a driver in our vehicle to bring the customer back
 // to the pickup; days (default 1) is how many days the job runs over.
 function parseTripRequest(fields: Record<string, unknown>) {
@@ -174,6 +195,8 @@ function parseTripRequest(fields: Record<string, unknown>) {
   if (typeof onSiteMinutes !== "number" || !Number.isFinite(onSiteMinutes) || onSiteMinutes < 0) {
     return "onSiteMinutes must be a number of minutes, 0 or more";
   }
+  // Waiting and service time are booked in whole hours
+  if (onSiteMinutes % 60 !== 0) return "onSiteMinutes must be a whole number of hours (a multiple of 60)";
   if (typeof roundTrip !== "boolean") return "roundTrip must be true or false";
   if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > MAX_TRIP_DAYS) {
     return `days must be a whole number from 1 to ${MAX_TRIP_DAYS}`;
@@ -300,7 +323,7 @@ async function firstFullDay(from: string, to: string) {
 }
 
 // GET /bookings/mine   (Authorization: Bearer <token from the web app's /api/rt-token>)
-// → { bookings: [{ bookingId, serviceType, pickup, destination, dateTime, endsAt, ... }] }
+// → { bookings: [{ bookingId, serviceType, pickup, destination, dateTime, endsAt, description, helperName, ... }] }
 // The signed-in customer's own bookings for their dashboard, latest start first.
 // Amounts are minor units (paise for INR).
 const MY_BOOKINGS_LIMIT = 100;
@@ -328,11 +351,15 @@ bookingRoutes.get("/mine", async (c) => {
       paymentStatus: bookings.paymentStatus,
       jobStatus: bookings.jobStatus,
       helperAssigned: sql<boolean>`${bookings.helperId} is not null`,
+      // Who the booking is for (name, phone) is in here until it has its own fields
+      description: bookings.description,
+      helperName: users.name,
       denialReason: bookings.denialReason,
       createdAt: bookings.createdAt,
     })
     .from(bookings)
     .innerJoin(services, eq(services.serviceId, bookings.serviceId))
+    .leftJoin(users, eq(users.id, bookings.helperId))
     .where(eq(bookings.userId, userId))
     .orderBy(desc(bookings.dateTime))
     .limit(MY_BOOKINGS_LIMIT);
