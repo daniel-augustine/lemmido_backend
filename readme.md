@@ -72,3 +72,8 @@ Both are edited in JSON files, never in the database. After changing a file, run
 The API reads `.env` (DATABASE_URL, API_PORT, WEB_ORIGIN).
 
     curl "http://localhost:8081/bookings/full-dates?from=2026-11-16&to=2026-11-30"
+
+Create a new token
+
+cd d:\planitbeyond-backend\lemmido_backend\apps\api
+node --env-file=../../.env --input-type=module -e "import {SignJWT} from 'jose'; console.log(await new SignJWT({}).setProtectedHeader({alg:'HS256'}).setSubject('33333333-3333-4333-8333-333333333333').setExpirationTime('2h').sign(new TextEncoder().encode(process.env.JWT_SECRET)))" | Set-Clipboard
