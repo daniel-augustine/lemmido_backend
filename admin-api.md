@@ -237,7 +237,7 @@ Returns `{ "extraBills": [...] }`: bookings with a `due` extra bill, latest book
 
 ### `GET /admin/bookings/:id`
 
-Returns `booking`, `customer` and `helper`. `helper` is `null` when none is assigned. Unknown ID: `404 BOOKING_NOT_FOUND`.
+Returns `booking`, `customer` and `helper`. `booking` includes both deadlines: `confirmBy` (the last time it can be approved or paid) and `payBy` (`null` until there's a payment window). `helper` is `null` when none is assigned. Unknown ID: `404 BOOKING_NOT_FOUND`.
 
 ### `GET /admin/bookings/:id/available-helpers`
 
