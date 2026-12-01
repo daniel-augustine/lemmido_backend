@@ -4,6 +4,7 @@
 // is part of the job.
 
 import type { VehicleSource } from "./pricing.ts";
+import { jobWindowMs } from "./booking-times.ts";
 
 // One driving leg, as the route lookup returns it
 export type Leg = { distanceMeters: number; durationSeconds: number };
@@ -18,6 +19,9 @@ export type Trip = {
   // Driving plus the time at the destination: what the helper's availability
   // is checked for (the backend rounds it up to 30 min, R1)
   taskMinutes: number;
+  // How long the job keeps the helper busy, base to base, on the slot grid
+  // (jobWindowMs): what the 9 h limit is checked against
+  jobMinutes: number;
 };
 
 // Whether the helper brings the customer back to the pickup. A driver in the
@@ -47,6 +51,7 @@ export function tripFromLegs(legs: Leg[], onSiteMinutes: number): Trip {
     driveMinutes,
     leaveBaseMinutes: legs[0]!.durationSeconds / 60,
     taskMinutes: driveMinutes + onSiteMinutes,
+    jobMinutes: jobWindowMs(legs[0]!.durationSeconds * 1000, (driveMinutes + onSiteMinutes) * MINUTE_MS) / MINUTE_MS,
   };
 }
 
@@ -78,6 +83,19 @@ export type BookingTimes = {
   confirmBy: Date;
 };
 
+// The stretch a one-day job keeps its helper busy, base to base, on the slot grid:
+// from leaving base (`leadMs` before the pickup at `pickup`) until back at base,
+// `taskMs` (all the driving plus the time at the destination) after leaving.
+// Saving a booking and listing free times both use it, so a time that's offered
+// is checked for exactly the window the booking would take.
+export function jobWindow(pickup: Date, leadMs: number, taskMs: number) {
+  const leave = pickup.getTime() - leadMs;
+  return {
+    start: new Date(Math.floor(leave / SLOT_MS) * SLOT_MS),
+    end: new Date(Math.ceil((leave + taskMs) / SLOT_MS) * SLOT_MS),
+  };
+}
+
 // The times a booking is saved with. `start` is the time the customer picked:
 // when the helper is at the pickup. They leave base leg 1 earlier, and get back
 // after the time at the destination and every later leg (on a round trip, that
@@ -87,11 +105,11 @@ export type BookingTimes = {
 // the admin replaces when scheduling, but it makes the booking take a slot on
 // every day it covers.
 export function bookingTimes(start: Date, trip: Trip, onSiteMinutes: number, days = 1): BookingTimes {
-  const [toPickup, ...rest] = trip.legs.map((leg) => leg.durationSeconds * 1000);
-  const leave = start.getTime() - toPickup!;
-  const back = start.getTime() + rest.reduce((sum, ms) => sum + ms, 0) + onSiteMinutes * MINUTE_MS;
-  const jobStartsAt = Math.floor(leave / SLOT_MS) * SLOT_MS;
-  const endsAt = Math.ceil(back / SLOT_MS) * SLOT_MS + (days - 1) * DAY_MS;
+  const legsMs = trip.legs.map((leg) => leg.durationSeconds * 1000);
+  const taskMs = legsMs.reduce((sum, ms) => sum + ms, 0) + onSiteMinutes * MINUTE_MS;
+  const window = jobWindow(start, legsMs[0]!, taskMs);
+  const jobStartsAt = window.start.getTime();
+  const endsAt = window.end.getTime() + (days - 1) * DAY_MS;
   const effortMs = endsAt - jobStartsAt;
   return {
     jobStartsAt: new Date(jobStartsAt),
