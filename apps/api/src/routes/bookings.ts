@@ -1,18 +1,20 @@
 import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { bookings, bookingsAreOpen, db, serviceRates, services, users } from "@lemmido/db";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { bookings, db, serviceRates, services, users } from "@lemmido/db";
 import {
   bookingTimes,
   BUSINESS_TIMEZONE,
+  convertQuote,
   hasOnSiteTime,
+  isCountry,
   isRoundTrip,
   isSlotTime,
-  MAX_BOOKINGS_PER_DAY,
   MAX_TASK_MS,
   MAX_TRIP_DAYS,
   MIN_NOTICE_HOURS,
   quoteBooking,
+  quoteForCountry,
   jobWindow,
   roundUpToSlot,
   tripFromLegs,
@@ -20,15 +22,14 @@ import {
   type Rates,
 } from "@lemmido/shared";
 import { signedInUserId, trackingToken } from "../auth.ts";
+import { exchangeRates } from "../exchange-rates.ts";
 import { fetchTripLegs, type LatLng } from "../google-routes.ts";
-import { findAvailableHelpers, freeStartTimes } from "../helper-availability.ts";
+import { findAvailableHelpers, freeStartTimes, fullDays } from "../helper-availability.ts";
 
 // Longest range one request can ask for: a year, with room for the partial months at each end
 const MAX_RANGE_DAYS = 400;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
-// Path A: the customer has this long from submitting to pay (or until confirm_by, if sooner)
-const PAY_WITHIN_MS = 48 * HOUR_MS;
 const COMPANION_PURPOSES = ["hospital", "bank", "office", "other"] as const;
 type CompanionPurpose = (typeof COMPANION_PURPOSES)[number];
 
@@ -82,8 +83,9 @@ function parseLatLng(value: unknown): LatLng | null {
   return { lat, lng };
 }
 
-// Prices are in INR until bookings follow the customer's site currency (D21)
+// What our rates are in. Bookings are charged in the currency of the customer's country (D21).
 const CURRENCY = "INR";
+const COUNTRY_ERROR = "country must be one of IN, GB, US, CA, IE";
 
 export const bookingRoutes = new Hono();
 
@@ -97,25 +99,7 @@ bookingRoutes.get("/full-dates", async (c) => {
   const range = parseRange(from, to);
   if (typeof range === "string") return c.json({ error: range }, 400);
 
-  const { rows } = await db.execute<{ day: string }>(sql`
-    SELECT to_char(day, 'YYYY-MM-DD') AS day
-    FROM ${bookings}
-    CROSS JOIN LATERAL generate_series(
-      (${bookings.dateTime} AT TIME ZONE ${BUSINESS_TIMEZONE})::date,
-      (${bookings.endsAt} AT TIME ZONE ${BUSINESS_TIMEZONE})::date,
-      interval '1 day'
-    ) AS day
-    WHERE ${inArray(bookings.approvalStatus, [...bookingsAreOpen])}
-      -- Only bookings that overlap the range: starting before it ends, ending after it starts
-      AND ${bookings.dateTime} < (${to}::date + 1)::timestamp AT TIME ZONE ${BUSINESS_TIMEZONE}
-      AND ${bookings.endsAt} >= ${from}::date::timestamp AT TIME ZONE ${BUSINESS_TIMEZONE}
-      AND day::date BETWEEN ${from}::date AND ${to}::date
-    GROUP BY day
-    HAVING COUNT(*) >= ${MAX_BOOKINGS_PER_DAY}
-    ORDER BY day
-  `);
-
-  return c.json({ fullDates: rows.map((row) => row.day) });
+  return c.json({ fullDates: await fullDays(from!, to!) });
 });
 
 // GET /bookings/unavailable-dates?from=YYYY-MM-DD&to=YYYY-MM-DD&taskMinutes=150&leadMinutes=40
@@ -255,11 +239,12 @@ async function workOutTrip({ serviceId, vehicleSource, from, to, roundTrip, days
 //   { serviceId: "ser_01", vehicleSource: "ours" | "customer",
 //     from: { lat, lng }, to: { lat, lng }, onSiteMinutes: 60, roundTrip?: true, days?: 1 }
 // → { legs, distanceKm, driveMinutes, leaveBaseMinutes, taskMinutes, roundTrip,
-//     onSiteMinutes, currency, quote }
+//     onSiteMinutes, currency, quote, quotes: { INR: quote, USD: quote, ... } }
 // The job's legs, the task length to check availability for, and the quote.
 // roundTrip and onSiteMinutes say what was actually priced: a driver in the
 // customer's vehicle is always a round trip, and a one-way driver doesn't wait.
 // A quote with approvalMode "admin" means an admin prices it.
+// quote is in INR; quotes has it in every currency there's an exchange rate for.
 bookingRoutes.post("/trip", async (c) => {
   const body = await c.req.json().catch(() => null);
   const request = parseTripRequest((body ?? {}) as Record<string, unknown>);
@@ -267,11 +252,14 @@ bookingRoutes.post("/trip", async (c) => {
 
   const result = await workOutTrip(request);
   if ("error" in result) return c.json({ error: result.error }, result.status);
-  return c.json({ ...result.trip, currency: CURRENCY, quote: result.quote });
+  const quotes = Object.fromEntries(
+    Object.entries(await exchangeRates()).map(([currency, rate]) => [currency, convertQuote(result.quote, rate)]),
+  );
+  return c.json({ ...result.trip, currency: CURRENCY, quote: result.quote, quotes });
 });
 
 // GET /bookings/price?serviceId=ser_01&vehicleSource=ours&fromLat=9.31&fromLng=76.61
-//                    &toLat=9.59&toLng=76.52&onSiteMinutes=60&roundTrip=true&days=1
+//                    &toLat=9.59&toLng=76.52&onSiteMinutes=60&roundTrip=true&days=1&country=IN
 // → { approvalMode: "auto", currency: "INR", amount: 194500, travelAmount, onSiteAmount,
 //     billedKm, billedDriveHrs, billedOnSiteHrs, overrunRate }   (amounts in paise)
 //   or { approvalMode: "admin", reason }: not auto-approved, so an admin sends the price.
@@ -292,35 +280,19 @@ bookingRoutes.get("/price", async (c) => {
     days: number("days"),
   });
   if (typeof request === "string") return c.json({ error: request }, 400);
+  const country = c.req.query("country") ?? "IN";
+  if (!isCountry(country)) return c.json({ error: COUNTRY_ERROR }, 400);
 
   const result = await workOutTrip(request);
   if ("error" in result) return c.json({ error: result.error }, result.status);
-  const { quote } = result;
+  const { quote, currency } = quoteForCountry(result.quote, country, await exchangeRates());
   if (quote.approvalMode === "admin") return c.json(quote);
-  return c.json({ ...quote, currency: CURRENCY });
+  return c.json({ ...quote, currency });
 });
 
 // The YYYY-MM-DD day n days after another
 function addDays(day: string, n: number) {
   return new Date(parseDay(day)! + n * DAY_MS).toISOString().slice(0, 10);
-}
-
-// The first day from `from` to `to` (YYYY-MM-DD, India time, both included) that
-// already has MAX_BOOKINGS_PER_DAY open bookings, or null when none is full
-async function firstFullDay(from: string, to: string) {
-  const { rows } = await db.execute<{ day: string }>(sql`
-    SELECT to_char(day, 'YYYY-MM-DD') AS day
-    FROM generate_series(${from}::date, ${to}::date, interval '1 day') AS day
-    CROSS JOIN ${bookings}
-    WHERE ${inArray(bookings.approvalStatus, [...bookingsAreOpen])}
-      AND day::date BETWEEN (${bookings.dateTime} AT TIME ZONE ${BUSINESS_TIMEZONE})::date
-                        AND (${bookings.endsAt} AT TIME ZONE ${BUSINESS_TIMEZONE})::date
-    GROUP BY day
-    HAVING COUNT(*) >= ${MAX_BOOKINGS_PER_DAY}
-    ORDER BY day
-    LIMIT 1
-  `);
-  return rows[0]?.day ?? null;
 }
 
 // GET /bookings/mine   (Authorization: Bearer <token from the web app's /api/rt-token>)
@@ -361,7 +333,8 @@ bookingRoutes.get("/mine", async (c) => {
     .from(bookings)
     .innerJoin(services, eq(services.serviceId, bookings.serviceId))
     .leftJoin(users, eq(users.id, bookings.helperId))
-    .where(eq(bookings.userId, userId))
+    // One that isn't paid for yet isn't a booking
+    .where(and(eq(bookings.userId, userId), ne(bookings.approvalStatus, "awaiting_payment")))
     .orderBy(desc(bookings.dateTime))
     .limit(MY_BOOKINGS_LIMIT);
 
@@ -420,7 +393,13 @@ bookingRoutes.get("/mine/:bookingId", async (c) => {
     .innerJoin(services, eq(services.serviceId, bookings.serviceId))
     .leftJoin(users, eq(users.id, bookings.helperId))
     // Someone else's booking id answers like a missing one
-    .where(and(eq(bookings.bookingId, c.req.param("bookingId")), eq(bookings.userId, userId)))
+    .where(
+      and(
+        eq(bookings.bookingId, c.req.param("bookingId")),
+        eq(bookings.userId, userId),
+        ne(bookings.approvalStatus, "awaiting_payment"),
+      ),
+    )
     .limit(1);
   if (!row) return c.json({ error: "Booking not found" }, 404);
 
@@ -437,13 +416,14 @@ bookingRoutes.get("/mine/:bookingId", async (c) => {
 // POST /bookings   (Authorization: Bearer <token from the web app's /api/rt-token>)
 //   { serviceId, vehicleSource, from: { lat, lng, address }, to: { lat, lng, address },
 //     onSiteMinutes, date: "YYYY-MM-DD", time: "HH:MM", roundTrip?, days?, endDate?,
-//     companionPurpose?, description? }
-// → 201 { bookingId, approvalMode, approvalStatus, quoteAmount, currency, payBy, ... }
+//     companionPurpose?, description?, country? }
+// country (IN, GB, US, CA or IE, default IN) sets the currency the booking is charged in.
+// → 201 { bookingId, approvalMode, approvalStatus, quoteAmount, currency, ... }
 // A job over several days sends days and endDate, its last day (date + days − 1).
 // It goes to an admin, and takes a slot on every day from date to endDate.
 // Saves the signed-in customer's booking. The trip and price are worked out again
-// here, never taken from the browser. Path A (auto) waits for payment, and a helper
-// is assigned once it's paid; path B (admin) waits for an admin's quote.
+// here, never taken from the browser. Path A (auto) isn't a booking until it's
+// paid right after (POST /payments/orders), which assigns a helper; path B (admin) waits for an admin's quote.
 bookingRoutes.post("/", async (c) => {
   const userId = await signedInUserId(c);
   if (!userId) return c.json({ error: "Please sign in to book" }, 401);
@@ -452,7 +432,8 @@ bookingRoutes.post("/", async (c) => {
   const fields = body ?? {};
   const request = parseTripRequest(fields);
   if (typeof request === "string") return c.json({ error: request }, 400);
-  const { date, time, endDate, companionPurpose, description } = fields;
+  const { date, time, endDate, companionPurpose, description, country = "IN" } = fields;
+  if (!isCountry(country)) return c.json({ error: COUNTRY_ERROR }, 400);
   const pickup = (fields.from as Record<string, unknown>).address;
   const destination = (fields.to as Record<string, unknown>).address;
   if (typeof pickup !== "string" || !pickup.trim() || typeof destination !== "string" || !destination.trim()) {
@@ -483,7 +464,9 @@ bookingRoutes.post("/", async (c) => {
 
   const result = await workOutTrip(request);
   if ("error" in result) return c.json({ error: result.error }, result.status);
-  const { trip, quote, serviceType } = result;
+  const { trip, serviceType } = result;
+  // Converted once, here: the price stays the same until it's paid
+  const { quote, currency } = quoteForCountry(result.quote, country, await exchangeRates());
 
   // Only a companion booking says where the companion goes
   let purpose: CompanionPurpose | null = null;
@@ -497,7 +480,7 @@ bookingRoutes.post("/", async (c) => {
   }
 
   const times = bookingTimes(start, trip, trip.onSiteMinutes, request.days);
-  const fullDay = await firstFullDay(date, lastDay);
+  const [fullDay] = await fullDays(date, lastDay);
   if (fullDay) {
     return c.json(
       { error: request.days > 1 ? `${fullDay} is fully booked. Please pick other days.` : "That day is fully booked. Please pick another day." },
@@ -516,7 +499,6 @@ bookingRoutes.post("/", async (c) => {
 
   const auto = quote.approvalMode === "auto";
   const bookingId = `bk_${randomBytes(8).toString("hex")}`;
-  const payBy = auto ? new Date(Math.min(Date.now() + PAY_WITHIN_MS, times.confirmBy.getTime())) : null;
 
   await db.transaction(async (tx) => {
     await tx.insert(bookings).values({
@@ -541,9 +523,8 @@ bookingRoutes.post("/", async (c) => {
       approvalMode: quote.approvalMode,
       approvalStatus: auto ? "awaiting_payment" : "pending_approval",
       quoteAmount: auto ? quote.amount : null,
-      currency: CURRENCY,
+      currency,
       confirmBy: times.confirmBy,
-      payBy,
       paymentStatus: "unpaid",
     });
   });
@@ -554,8 +535,7 @@ bookingRoutes.post("/", async (c) => {
       approvalMode: quote.approvalMode,
       approvalStatus: auto ? "awaiting_payment" : "pending_approval",
       quoteAmount: auto ? quote.amount : null,
-      currency: CURRENCY,
-      payBy,
+      currency,
       dateTime: start,
       jobStartsAt: times.jobStartsAt,
       endsAt: times.endsAt,

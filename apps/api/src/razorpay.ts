@@ -1,0 +1,94 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+// Razorpay takes the customers' payments. Its checkout runs in the browser; everything
+// that decides whether a booking is paid happens here, with the secret key.
+// Amounts are integer minor units (paise for INR), like ours.
+
+const TIMEOUT_MS = 10_000;
+// A payment we don't capture (no helper free any more) is refunded by Razorpay after this long
+const REFUND_UNCAPTURED_AFTER_MINUTES = 120;
+
+export type RazorpayOrder = { id: string; amount: number; currency: string; notes: { booking_id?: string } | [] };
+
+export type RazorpayPayment = {
+  id: string;
+  order_id: string | null;
+  amount: number;
+  currency: string;
+  // card, upi, netbanking…
+  method?: string;
+  // authorized = the customer has paid but we haven't taken the money yet
+  status: "created" | "authorized" | "captured" | "refunded" | "failed";
+};
+
+export function razorpayKeyId() {
+  return process.env.RAZORPAY_KEY_ID ?? "";
+}
+
+export function razorpayConfigured() {
+  return Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
+}
+
+async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  const base = process.env.RAZORPAY_API_URL || "https://api.razorpay.com/v1";
+  const auth = Buffer.from(`${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`).toString("base64");
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: { authorization: `Basic ${auth}`, "content-type": "application/json" },
+    body: body === undefined ? null : JSON.stringify(body),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  const data = (await res.json().catch(() => null)) as { error?: { description?: string } } | null;
+  if (!res.ok) throw new Error(`Razorpay ${method} ${path}: HTTP ${res.status} ${data?.error?.description ?? ""}`);
+  return data as T;
+}
+
+export function createOrder(order: { bookingId: string; amount: number; currency: string }) {
+  return request<RazorpayOrder>("POST", "/orders", {
+    amount: order.amount,
+    currency: order.currency,
+    // Receipts must be unique, and a customer may open the checkout more than once
+    receipt: `${order.bookingId}_${Date.now().toString(36)}`,
+    notes: { booking_id: order.bookingId },
+    // We take the money ourselves, once a helper is assigned
+    payment: {
+      capture: "manual",
+      capture_options: { manual_expiry_period: REFUND_UNCAPTURED_AFTER_MINUTES, refund_speed: "normal" },
+    },
+  });
+}
+
+export function fetchOrder(orderId: string) {
+  return request<RazorpayOrder>("GET", `/orders/${encodeURIComponent(orderId)}`);
+}
+
+export function fetchPayment(paymentId: string) {
+  return request<RazorpayPayment>("GET", `/payments/${encodeURIComponent(paymentId)}`);
+}
+
+// Takes the money of an authorized payment. Fine if it was already taken.
+export async function capturePayment({ id, amount, currency }: RazorpayPayment) {
+  try {
+    await request("POST", `/payments/${encodeURIComponent(id)}/capture`, { amount, currency });
+  } catch (error) {
+    // Captured by an earlier try whose answer we never got
+    if ((await fetchPayment(id)).status !== "captured") throw error;
+  }
+}
+
+function signatureMatches(message: string, secret: string | undefined, signature: string) {
+  if (!secret) return false;
+  const expected = Buffer.from(createHmac("sha256", secret).update(message).digest("hex"));
+  const given = Buffer.from(signature);
+  return expected.length === given.length && timingSafeEqual(expected, given);
+}
+
+// What the checkout hands the browser after paying
+export function checkoutSignatureValid(orderId: string, paymentId: string, signature: string) {
+  return signatureMatches(`${orderId}|${paymentId}`, process.env.RAZORPAY_KEY_SECRET, signature);
+}
+
+// rawBody must be exactly what was sent, not parsed and written out again
+export function webhookSignatureValid(rawBody: string, signature: string) {
+  return signatureMatches(rawBody, process.env.RAZORPAY_WEBHOOK_SECRET, signature);
+}

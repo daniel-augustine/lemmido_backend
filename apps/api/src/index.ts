@@ -5,6 +5,7 @@ import { pool } from "@lemmido/db";
 import { startBookingDeadlineJob } from "./expiry-job.ts";
 import { adminRoutes } from "./routes/admin.ts";
 import { bookingRoutes } from "./routes/bookings.ts";
+import { paymentRoutes } from "./routes/payments.ts";
 import { staycationRoutes } from "./routes/staycations.ts";
 import { tourPackageRoutes } from "./routes/tour-packages.ts";
 
@@ -19,6 +20,7 @@ app.use("*", cors({ origin: WEB_ORIGINS }));
 app.get("/health", (c) => c.text("ok"));
 app.route("/admin", adminRoutes);
 app.route("/bookings", bookingRoutes);
+app.route("/payments", paymentRoutes);
 app.route("/tour-packages", tourPackageRoutes);
 app.route("/staycations", staycationRoutes);
 
@@ -40,6 +42,9 @@ serve({ fetch: app.fetch, port: PORT }, async (info) => {
   console.log(`  POST ${url}/bookings {serviceId, vehicleSource, from, to, onSiteMinutes, date, time, ...} (signed in)`);
   console.log(`  GET ${url}/bookings/mine (signed in)`);
   console.log(`  GET ${url}/bookings/mine/:bookingId (signed in)`);
+  console.log(`  POST ${url}/payments/orders {bookingId} (signed in)`);
+  console.log(`  POST ${url}/payments/confirm {bookingId, orderId, paymentId, signature} (signed in)`);
+  console.log(`  POST ${url}/payments/webhook (Razorpay)`);
   console.log(`  GET ${url}/tour-packages`);
   console.log(`  GET ${url}/staycations`);
   console.log(`  CORS allowed for: ${WEB_ORIGINS.join(", ")}`);

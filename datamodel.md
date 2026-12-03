@@ -633,6 +633,8 @@ Without a single helper on the books, the calendar would show no dates at all, s
 
 ### The 48-hour payment window
 
+> **Path B only.** A path A booking is paid as part of submitting it and has no `pay_by`. Until it's paid it isn't a booking: it's hidden from the customer, doesn't count towards the day's limit, and the helper and day are checked when paying.
+
 The customer has **48 hours** to accept the quote and pay: from the admin's approval in path B, or from submitting in path A. This is `bookings.pay_by`.
 
 | When the customer pays | What the backend does |
