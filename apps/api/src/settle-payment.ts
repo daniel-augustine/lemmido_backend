@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { bookings, bookingsAreOpen, db, payments, users } from "@lemmido/db";
 import { BUSINESS_TIMEZONE } from "@lemmido/shared";
+import { sendBookingConfirmation } from "./email.ts";
 import { findAvailableHelpers, fullDays } from "./helper-availability.ts";
 import { capturePayment, fetchOrder, type RazorpayPayment } from "./razorpay.ts";
 
@@ -131,8 +132,12 @@ async function recordPayment(
 // browser and Razorpay's webhook both call it for the same payment, in any order.
 // `payment` must come from Razorpay's API. If it can't go ahead, the money isn't taken
 // and Razorpay refunds it. Throws when Razorpay can't be reached: safe to try again.
-export function settlePayment(bookingId: string, payment: RazorpayPayment): Promise<{ error?: string | undefined }> {
-  return db.transaction(async (tx) => {
+export async function settlePayment(
+  bookingId: string,
+  payment: RazorpayPayment,
+): Promise<{ error?: string | undefined }> {
+  let newlyConfirmed = false;
+  const result = await db.transaction(async (tx): Promise<{ error?: string | undefined }> => {
     if (payment.status !== "authorized" && payment.status !== "captured") {
       return { error: "The payment didn't go through. Please try again." };
     }
@@ -175,6 +180,10 @@ export function settlePayment(bookingId: string, payment: RazorpayPayment): Prom
     await recordPayment(tx, bookingId, payment, "paid");
     // Last, so a failure before it takes no money and a failure here undoes the booking
     if (payment.status === "authorized") await capturePayment(payment);
+    newlyConfirmed = true;
     return {};
   });
+  // Only once the booking is saved, and without making the customer wait for it
+  if (newlyConfirmed) void sendBookingConfirmation(bookingId);
+  return result;
 }

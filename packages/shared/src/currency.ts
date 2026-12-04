@@ -16,17 +16,24 @@ export function isCountry(value: unknown): value is Country {
   return typeof value === "string" && Object.hasOwn(COUNTRY_CURRENCY, value);
 }
 
-// An INR quote at `rate`. The total is the sum of the converted charges, so it always
-// matches the lines above it. A quote an admin still has to price has nothing to convert.
-export function convertQuote(quote: Quote, rate: number): Quote {
+// What's charged for a converted amount: rounded up to end in .49 or .99. INR prices are
+// set in whole rupees and stay as they are. (lemmido_frontend src/lib/currency.ts has a copy.)
+export function roundCharge(amount: number, currency: string) {
+  if (currency === "INR" || amount === 0) return amount;
+  return Math.ceil((amount + 1) / 50) * 50 - 1;
+}
+
+// An INR quote in `currency`, at `rate`. The travel charge takes the rounding, so the
+// charges always add up to the total. A quote an admin still has to price has nothing to convert.
+export function convertQuote(quote: Quote, currency: string, rate: number): Quote {
   if (quote.approvalMode === "admin") return quote;
-  const travelAmount = Math.round(quote.travelAmount * rate);
   const onSiteAmount = Math.round(quote.onSiteAmount * rate);
+  const amount = roundCharge(Math.round(quote.travelAmount * rate) + onSiteAmount, currency);
   return {
     ...quote,
-    travelAmount,
+    travelAmount: amount - onSiteAmount,
     onSiteAmount,
-    amount: travelAmount + onSiteAmount,
+    amount,
     overrunRate: Math.round(quote.overrunRate * rate),
   };
 }
@@ -37,5 +44,10 @@ export function quoteForCountry(quote: Quote, country: Country, rates: ExchangeR
   const rate = rates[currency];
   // An admin enters the price in the customer's currency, so no rate is needed
   if (quote.approvalMode === "admin") return { currency, quote };
-  return rate === undefined ? { currency: "INR", quote } : { currency, quote: convertQuote(quote, rate) };
+  return rate === undefined ? { currency: "INR", quote } : { currency, quote: convertQuote(quote, currency, rate) };
+}
+
+// An INR price in every currency there's a rate for, rounded as it's charged
+export function convertAmount(amount: number, rates: ExchangeRates): Partial<Record<Currency, number>> {
+  return Object.fromEntries(Object.entries(rates).map(([currency, rate]) => [currency, roundCharge(Math.round(amount * rate), currency)]));
 }

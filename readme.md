@@ -99,7 +99,8 @@ The money is only taken once a helper is assigned. If none is free, Razorpay ref
 ### Currencies
 
 Customers in India, the UK, the US, Canada and Ireland pay in INR, GBP, USD, CAD and EUR. Prices are
-set in INR and converted with the day's central bank rates when the booking is saved. The countries
+set in INR and converted with the day's central bank rates when the booking is saved,
+then rounded up to end in .49 or .99 (not INR). The countries
 are in `packages/shared/src/currency.ts` (and `lemmido_frontend/src/lib/currency.ts`).
 
 Turn on international payments in the Razorpay dashboard, or only INR payments work.

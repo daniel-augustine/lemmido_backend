@@ -253,7 +253,7 @@ bookingRoutes.post("/trip", async (c) => {
   const result = await workOutTrip(request);
   if ("error" in result) return c.json({ error: result.error }, result.status);
   const quotes = Object.fromEntries(
-    Object.entries(await exchangeRates()).map(([currency, rate]) => [currency, convertQuote(result.quote, rate)]),
+    Object.entries(await exchangeRates()).map(([currency, rate]) => [currency, convertQuote(result.quote, currency, rate)]),
   );
   return c.json({ ...result.trip, currency: CURRENCY, quote: result.quote, quotes });
 });
