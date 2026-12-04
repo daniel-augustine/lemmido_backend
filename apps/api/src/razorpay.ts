@@ -29,6 +29,22 @@ export function razorpayConfigured() {
   return Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET);
 }
 
+// Razorpay answered, but not with what we asked for
+export class RazorpayError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "RazorpayError";
+    this.status = status;
+  }
+
+  // Wrong keys, a currency or amount the account can't take…: the same request would fail again
+  get permanent() {
+    return this.status >= 400 && this.status < 500 && this.status !== 408 && this.status !== 429;
+  }
+}
+
 async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   const base = process.env.RAZORPAY_API_URL || "https://api.razorpay.com/v1";
   const auth = Buffer.from(`${process.env.RAZORPAY_KEY_ID}:${process.env.RAZORPAY_KEY_SECRET}`).toString("base64");
@@ -39,7 +55,12 @@ async function request<T>(method: "GET" | "POST", path: string, body?: unknown):
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   const data = (await res.json().catch(() => null)) as { error?: { description?: string } } | null;
-  if (!res.ok) throw new Error(`Razorpay ${method} ${path}: HTTP ${res.status} ${data?.error?.description ?? ""}`);
+  if (!res.ok || !data) {
+    throw new RazorpayError(
+      `Razorpay ${method} ${path}: HTTP ${res.status} ${data?.error?.description ?? "(no details)"}`,
+      res.status,
+    );
+  }
   return data as T;
 }
 

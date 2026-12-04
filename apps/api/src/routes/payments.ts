@@ -6,6 +6,7 @@ import {
   checkoutSignatureValid,
   createOrder,
   fetchPayment,
+  RazorpayError,
   razorpayConfigured,
   razorpayKeyId,
   webhookSignatureValid,
@@ -42,6 +43,9 @@ paymentRoutes.post("/orders", async (c) => {
     return c.json({ keyId: razorpayKeyId(), orderId: order.id, amount: order.amount, currency: order.currency });
   } catch (error) {
     console.error("Couldn't create the payment order:", error);
+    if (error instanceof RazorpayError && error.permanent) {
+      return c.json({ error: "This booking can't be paid online right now. Please contact us." }, 503);
+    }
     return c.json({ error: "Couldn't start the payment. Please try again." }, 502);
   }
 });
