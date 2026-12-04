@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { bookings, bookingsAreOpen, db, payments, users } from "@lemmido/db";
 import { BUSINESS_TIMEZONE } from "@lemmido/shared";
-import { sendBookingConfirmation } from "./email.ts";
+import { sendBookingEmail } from "./email.ts";
 import { findAvailableHelpers, fullDays } from "./helper-availability.ts";
 import { capturePayment, fetchOrder, type RazorpayPayment } from "./razorpay.ts";
 
@@ -184,6 +184,6 @@ export async function settlePayment(
     return {};
   });
   // Only once the booking is saved, and without making the customer wait for it
-  if (newlyConfirmed) void sendBookingConfirmation(bookingId);
+  if (newlyConfirmed) void sendBookingEmail(bookingId, "confirmed");
   return result;
 }

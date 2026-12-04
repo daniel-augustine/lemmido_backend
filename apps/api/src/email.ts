@@ -23,6 +23,15 @@ function escapeHtml(text: string) {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+// A place as a short link to Google Maps: its first 100 letters, then ".."
+function placeLink(address: string) {
+  const letters = [...address];
+  return {
+    text: letters.length > 100 ? `${letters.slice(0, 100).join("").trimEnd()}..` : address,
+    url: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`,
+  };
+}
+
 async function sendEmail(to: string, subject: string, text: string, html: string) {
   client ??= new SESv2Client();
   await client.send(
@@ -40,11 +49,26 @@ async function sendEmail(to: string, subject: string, text: string, html: string
   );
 }
 
-// Tells the customer their booking is paid and confirmed. Never throws: the booking
-// stands whether or not the email goes out.
-export async function sendBookingConfirmation(bookingId: string) {
+const BOOKING_EMAILS = {
+  // Paid on the site, or after accepting a quote
+  confirmed: {
+    subject: "Booking confirmed",
+    intro: "Thank you for your payment. Your booking is confirmed.",
+  },
+  // Waiting for an admin to price and approve it
+  requested: {
+    subject: "Booking request received",
+    intro:
+      "We've received your booking request. Our team will review it and send you a quote by email. It isn't confirmed yet, and you pay only if you accept the quote.",
+  },
+};
+
+// Emails the customer about their booking. Never throws: the booking stands whether or
+// not the email goes out.
+export async function sendBookingEmail(bookingId: string, kind: keyof typeof BOOKING_EMAILS) {
+  const { subject, intro } = BOOKING_EMAILS[kind];
   if (!process.env.SES_FROM || !process.env.AWS_REGION) {
-    console.warn(`No confirmation email for ${bookingId}: SES_FROM and AWS_REGION aren't set`);
+    console.warn(`No "${subject}" email for ${bookingId}: SES_FROM and AWS_REGION aren't set`);
     return;
   }
   try {
@@ -72,41 +96,41 @@ export async function sendBookingConfirmation(bookingId: string) {
       trailingZeroDisplay: "stripIfInteger",
     }).format((booking.quoteAmount ?? 0) / 100);
 
-    const details: [string, string][] = [
+    const details: [label: string, value: string | ReturnType<typeof placeLink>][] = [
       ["Booking", booking.bookingId],
       ["Service", SERVICE_NAMES[row.serviceType] ?? row.serviceType],
       ["When", `${when} (India time)`],
-      ...(booking.pickup ? [["Pickup", booking.pickup] as [string, string]] : []),
-      ["Destination", booking.destination],
-      ["Paid", paid],
+      ...(booking.pickup ? [["Pickup", placeLink(booking.pickup)] as (typeof details)[number]] : []),
+      ["Destination", placeLink(booking.destination)],
+      kind === "confirmed" ? ["Paid", paid] : ["Price", "To be quoted"],
     ];
     const site = (process.env.WEB_ORIGIN ?? "http://localhost:3000").split(",")[0]!.trim();
     const link = `${site}/dashboard/bookings/${encodeURIComponent(booking.bookingId)}`;
-    const intro = "Thank you for your payment. Your booking is confirmed.";
 
     const text = [
       `Hi ${row.name},`,
       intro,
-      details.map(([label, value]) => `${label}: ${value}`).join("\n"),
+      details.map(([label, value]) => `${label}: ${typeof value === "string" ? value : `${value.text} ${value.url}`}`).join("\n"),
       `See your booking: ${link}`,
       "Lemmido",
     ].join("\n\n");
     const html = `<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#222">
 <p>Hi ${escapeHtml(row.name)},</p>
-<p>${intro}</p>
+<p>${escapeHtml(intro)}</p>
 <table cellpadding="0" cellspacing="0">
 ${details
-  .map(
-    ([label, value]) =>
-      `<tr><td style="padding:4px 16px 4px 0;color:#666;vertical-align:top">${label}</td><td style="padding:4px 0">${escapeHtml(value)}</td></tr>`,
-  )
+  .map(([label, value]) => {
+    const content =
+      typeof value === "string" ? escapeHtml(value) : `<a href="${escapeHtml(value.url)}">${escapeHtml(value.text)}</a>`;
+    return `<tr><td style="padding:4px 16px 4px 0;color:#666;vertical-align:top">${label}</td><td style="padding:4px 0">${content}</td></tr>`;
+  })
   .join("\n")}
 </table>
 <p><a href="${escapeHtml(link)}">See your booking</a></p>
 <p>Lemmido</p>
 </div>`;
-    await sendEmail(row.email, `Booking confirmed: ${booking.bookingId}`, text, html);
+    await sendEmail(row.email, `${subject}: ${booking.bookingId}`, text, html);
   } catch (error) {
-    console.error(`Couldn't send the confirmation email for ${bookingId}:`, error);
+    console.error(`Couldn't send the "${subject}" email for ${bookingId}:`, error);
   }
 }

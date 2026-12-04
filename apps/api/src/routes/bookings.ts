@@ -22,6 +22,7 @@ import {
   type Rates,
 } from "@lemmido/shared";
 import { signedInUserId, trackingToken } from "../auth.ts";
+import { sendBookingEmail } from "../email.ts";
 import { exchangeRates } from "../exchange-rates.ts";
 import { fetchTripLegs, type LatLng } from "../google-routes.ts";
 import { findAvailableHelpers, freeStartTimes, fullDays } from "../helper-availability.ts";
@@ -528,6 +529,8 @@ bookingRoutes.post("/", async (c) => {
       paymentStatus: "unpaid",
     });
   });
+  // Path A gets its email once it's paid. Not awaited, so the customer doesn't wait for it.
+  if (!auto) void sendBookingEmail(bookingId, "requested");
 
   return c.json(
     {
