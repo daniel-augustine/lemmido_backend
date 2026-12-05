@@ -99,8 +99,9 @@ export const bookings = pgTable(
   ],
 );
 
+// Bookings that take up a day and their helper. One awaiting_payment isn't a booking
+// yet: it's only the customer's details, kept while they pay.
 export const bookingsAreOpen = [
-  "awaiting_payment",
   "pending_approval",
   "quoted",
   "accepted",

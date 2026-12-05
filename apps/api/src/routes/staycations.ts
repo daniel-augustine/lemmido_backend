@@ -1,12 +1,15 @@
 import { Hono } from "hono";
 import { and, asc, eq } from "drizzle-orm";
+import { convertAmount } from "@lemmido/shared";
 import { db, serviceRates, staycations } from "@lemmido/db";
+import { exchangeRates } from "../exchange-rates.ts";
 
 // The staycations shown on the guided tours page. They come from
 // packages/db/config/staycations.json via `pnpm db:sync-staycations`.
 export const staycationRoutes = new Hono();
 
-// Active staycations in page order, with the price per night in paise
+// Active staycations in page order, with the price per night in paise, and in `prices`
+// in each currency it can be shown in
 staycationRoutes.get("/", async (c) => {
   const rows = await db
     .select({
@@ -32,5 +35,8 @@ staycationRoutes.get("/", async (c) => {
     .where(eq(staycations.active, true))
     .orderBy(asc(staycations.sortOrder));
 
-  return c.json({ staycations: rows });
+  const rates = await exchangeRates();
+  return c.json({
+    staycations: rows.map((row) => ({ ...row, prices: row.pricePerNight === null ? null : convertAmount(row.pricePerNight, rates) })),
+  });
 });

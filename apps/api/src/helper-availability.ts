@@ -1,9 +1,10 @@
-import { and, asc, eq, gt, inArray, isNull, lt, ne } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import { bookings, bookingsAreOpen, db, users } from "@lemmido/db";
 import {
   BUSINESS_TIMEZONE,
   checkAssignment,
   jobWindow,
+  MAX_BOOKINGS_PER_DAY,
   MIN_NOTICE_HOURS,
   nextDay,
   SLOT_TIMES,
@@ -166,4 +167,27 @@ export async function freeStartTimes(
     freeTimes.set(day, times);
   }
   return freeTimes;
+}
+
+// How many open bookings each day from `from` to `to` has (YYYY-MM-DD, India time, both
+// included), in order, with 0 for a day without any. A booking counts once on every day
+// from its date_time to its ends_at, so a 3-day job counts on 3 days.
+export async function bookingsPerDay(from: string, to: string, executor: Pick<typeof db, "execute"> = db) {
+  const { rows } = await executor.execute<{ day: string; count: number }>(sql`
+    SELECT to_char(day, 'YYYY-MM-DD') AS day, COUNT(${bookings.bookingId})::int AS count
+    FROM generate_series(${from}::timestamp, ${to}::timestamp, interval '1 day') AS day
+    LEFT JOIN ${bookings}
+      ON ${inArray(bookings.approvalStatus, [...bookingsAreOpen])}
+      AND day::date BETWEEN (${bookings.dateTime} AT TIME ZONE ${BUSINESS_TIMEZONE})::date
+                        AND (${bookings.endsAt} AT TIME ZONE ${BUSINESS_TIMEZONE})::date
+    GROUP BY day
+    ORDER BY day
+  `);
+  return rows;
+}
+
+// The days in that range that can't take another booking
+export async function fullDays(from: string, to: string, executor?: Pick<typeof db, "execute">) {
+  const days = await bookingsPerDay(from, to, executor);
+  return days.filter(({ count }) => count >= MAX_BOOKINGS_PER_DAY).map(({ day }) => day);
 }
