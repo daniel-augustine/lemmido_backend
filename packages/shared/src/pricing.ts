@@ -54,6 +54,9 @@ export type Quote =
 export const ON_SITE_KIND: Record<string, RateKind> = {
   driver: "waiting_hour",
   companion: "service_hour",
+  // An airport transfer books no waiting (onSiteMinutes is always 0); its waiting rate
+  // is only what extra time costs, e.g. waiting for a delayed flight
+  airport_transfer: "waiting_hour",
 };
 
 // Hours billed for a stretch of minutes: rounded up to the next 30 min, like task time (R1)

@@ -75,3 +75,11 @@ export const companionPurpose = pgEnum("companion_purpose", ["hospital", "bank",
 // Whose vehicle the helper drives (bookings.vehicle_source): ours is charged
 // per km, the customer's per hour of driving
 export const vehicleSource = pgEnum("vehicle_source", ["ours", "customer"]);
+
+// The airports an airport transfer can go to or from (bookings.airport). Their names
+// and locations are in @lemmido/shared (AIRPORTS).
+export const airport = pgEnum("airport", ["cok", "trv"]);
+
+// Which way an airport transfer leg goes (bookings.airport_direction): home to the
+// airport, or the airport to wherever the customer is going on the way back
+export const airportDirection = pgEnum("airport_direction", ["to_airport", "from_airport"]);

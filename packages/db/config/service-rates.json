@@ -9,6 +9,11 @@
       "id": "ser_03",
       "service": "companion",
       "ratesInr": { "per_km": 25, "drive_hour": 100, "service_hour": 100 }
+    },
+    {
+      "id": "ser_05",
+      "service": "airport_transfer",
+      "ratesInr": { "per_km": 25, "waiting_hour": 20 }
     }
   ]
 }

@@ -8,10 +8,13 @@ import {
   boolean,
   timestamp,
   index,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { users } from "./users.ts";
 import { services } from "./services.ts";
 import {
+  airport,
+  airportDirection,
   approvalMode,
   bookingStatus,
   companionPurpose,
@@ -36,6 +39,11 @@ export const bookings = pgTable(
     companionPurpose: companionPurpose("companion_purpose"),
     // Route services only: whose vehicle, which decides how travel is priced
     vehicleSource: vehicleSource("vehicle_source"),
+    // Airport transfers only: the airport this leg goes to or comes from, which way,
+    // and the trip's other leg (the outbound and return point at each other)
+    airport: airport("airport"),
+    airportDirection: airportDirection("airport_direction"),
+    linkedBookingId: varchar("linked_booking_id", { length: 20 }).references((): AnyPgColumn => bookings.bookingId),
     // What the customer told us about the job (seats, luggage, stops…)
     description: text("description"),
 

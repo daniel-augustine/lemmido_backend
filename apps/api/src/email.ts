@@ -15,6 +15,7 @@ const SERVICE_NAMES: Record<string, string> = {
   tour_package: "Tour package",
   staycation: "Staycation",
   property: "Property care",
+  airport_transfer: "Airport transfer",
 };
 
 let client: SESv2Client | undefined;

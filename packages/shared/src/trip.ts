@@ -32,8 +32,10 @@ export function isRoundTrip(serviceType: string, vehicleSource: VehicleSource, r
 }
 
 // Whether the time at the destination is charged and counted. A one-way driver
-// drops the customer off and leaves, so there's no waiting.
+// drops the customer off and leaves, so there's no waiting, and neither is there on
+// an airport transfer leg.
 export function hasOnSiteTime(serviceType: string, roundTrip: boolean) {
+  if (serviceType === "airport_transfer") return false;
   return serviceType !== "driver" || roundTrip;
 }
 

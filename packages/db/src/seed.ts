@@ -28,12 +28,18 @@ async function seed() {
         description: "Property management",
         autoPriced: false,
       },
+      {
+        serviceId: "ser_05",
+        serviceType: "airport_transfer",
+        description: "Airport transfer in a Lemmido vehicle (Cochin or Thiruvananthapuram)",
+        autoPriced: true,
+      },
     ])
     // Re-running keeps whether each service is auto-priced in line with this file, so a
     // service seeded before it was switched to auto-pricing doesn't stay admin-priced
     .onConflictDoUpdate({ target: services.serviceId, set: { autoPriced: sql`excluded.auto_priced` } });
 
-  // Driver and companion rates come from config/service-rates.json (pnpm db:sync-rates)
+  // Driver, companion and airport transfer rates come from config/service-rates.json (pnpm db:sync-rates)
 
   await db
     .insert(users)

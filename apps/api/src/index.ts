@@ -40,6 +40,7 @@ serve({ fetch: app.fetch, port: PORT }, async (info) => {
   console.log(`  POST ${url}/bookings/trip {serviceId, vehicleSource, from, to, onSiteMinutes}`);
   console.log(`  GET ${url}/bookings/price?serviceId=&vehicleSource=&fromLat=&fromLng=&toLat=&toLng=&onSiteMinutes=`);
   console.log(`  POST ${url}/bookings {serviceId, vehicleSource, from, to, onSiteMinutes, date, time, ...} (signed in)`);
+  console.log(`  POST ${url}/bookings/airport-transfer {outbound?, return?, description?, country?} (signed in)`);
   console.log(`  GET ${url}/bookings/mine (signed in)`);
   console.log(`  GET ${url}/bookings/mine/:bookingId (signed in)`);
   console.log(`  POST ${url}/payments/orders {bookingId} (signed in)`);
