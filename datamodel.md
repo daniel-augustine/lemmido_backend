@@ -330,6 +330,7 @@ Example rows (from the sketch):
 | ser_02 | hospital_visit | | Hospital visit (e.g. Ernakulam hospital) |
 | ser_03 | companion | | Companion |
 | ser_04 | property | | Property management |
+| ser_05 | airport_transfer | | Airport transfer (Lemmido vehicle only; COK or TRV) |
 
 ### `bookings`
 

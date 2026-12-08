@@ -3,6 +3,8 @@ import { Hono } from "hono";
 import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { bookings, db, serviceRates, services, users } from "@lemmido/db";
 import {
+  AIRPORTS,
+  isAirportCode,
   bookingTimes,
   BUSINESS_TIMEZONE,
   convertQuote,
@@ -19,6 +21,7 @@ import {
   roundUpToSlot,
   tripFromLegs,
   zonedTimeToUtc,
+  type AirportCode,
   type Rates,
 } from "@lemmido/shared";
 import { signedInUserId, trackingToken } from "../auth.ts";
@@ -32,6 +35,10 @@ const MAX_RANGE_DAYS = 400;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const COMPANION_PURPOSES = ["hospital", "bank", "office", "other"] as const;
+// services.service_type of an airport transfer, booked through POST /bookings/airport-transfer
+const AIRPORT_TRANSFER = "airport_transfer";
+// services.service_id of the airport transfer (from the seed)
+const AIRPORT_TRANSFER_SERVICE_ID = "ser_05";
 type CompanionPurpose = (typeof COMPANION_PURPOSES)[number];
 
 // A real calendar day written as YYYY-MM-DD, as a UTC timestamp, or null
@@ -202,6 +209,9 @@ async function workOutTrip({ serviceId, vehicleSource, from, to, roundTrip, days
     .from(services)
     .where(eq(services.serviceId, serviceId));
   if (!service) return { error: `No service ${serviceId}`, status: 400 as const };
+  if (service.serviceType === AIRPORT_TRANSFER && vehicleSource !== "ours") {
+    return { error: 'An airport transfer is only in a Lemmido vehicle (vehicleSource "ours")', status: 400 as const };
+  }
 
   // A one-way driver doesn't wait, so any waiting time sent is ignored
   const isRound = isRoundTrip(service.serviceType, vehicleSource, roundTrip);
@@ -312,6 +322,9 @@ bookingRoutes.get("/mine", async (c) => {
       serviceType: services.serviceType,
       companionPurpose: bookings.companionPurpose,
       vehicleSource: bookings.vehicleSource,
+      airport: bookings.airport,
+      airportDirection: bookings.airportDirection,
+      linkedBookingId: bookings.linkedBookingId,
       pickup: bookings.pickup,
       destination: bookings.destination,
       dateTime: bookings.dateTime,
@@ -361,6 +374,9 @@ bookingRoutes.get("/mine/:bookingId", async (c) => {
         serviceType: services.serviceType,
         companionPurpose: bookings.companionPurpose,
         vehicleSource: bookings.vehicleSource,
+        airport: bookings.airport,
+        airportDirection: bookings.airportDirection,
+        linkedBookingId: bookings.linkedBookingId,
         description: bookings.description,
         pickup: bookings.pickup,
         destination: bookings.destination,
@@ -414,58 +430,52 @@ bookingRoutes.get("/mine/:bookingId", async (c) => {
   });
 });
 
-// POST /bookings   (Authorization: Bearer <token from the web app's /api/rt-token>)
-//   { serviceId, vehicleSource, from: { lat, lng, address }, to: { lat, lng, address },
-//     onSiteMinutes, date: "YYYY-MM-DD", time: "HH:MM", roundTrip?, days?, endDate?,
-//     companionPurpose?, description?, country? }
-// country (IN, GB, US, CA or IE, default IN) sets the currency the booking is charged in.
-// → 201 { bookingId, approvalMode, approvalStatus, quoteAmount, currency, ... }
-// A job over several days sends days and endDate, its last day (date + days − 1).
-// It goes to an admin, and takes a slot on every day from date to endDate.
-// Saves the signed-in customer's booking. The trip and price are worked out again
-// here, never taken from the browser. Path A (auto) isn't a booking until it's
-// paid right after (POST /payments/orders), which assigns a helper; path B (admin) waits for an admin's quote.
-bookingRoutes.post("/", async (c) => {
-  const userId = await signedInUserId(c);
-  if (!userId) return c.json({ error: "Please sign in to book" }, 401);
+type BookingValues = typeof bookings.$inferInsert;
 
-  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-  const fields = body ?? {};
+// A booking as the customer asked for it, checked and priced, ready to save: the row
+// (less its id and customer) and what POST /bookings answers with. Or why it can't be
+// booked, with the HTTP status. The trip and price are worked out here again, never
+// taken from the browser. `fields` is the body POST /bookings takes; `airportTransfer`
+// says it's one leg of an airport transfer, which only POST /bookings/airport-transfer books.
+async function prepareBooking(fields: Record<string, unknown>, airportTransfer = false) {
+  const fail = (error: string, status: 400 | 409 | 502 = 400) => ({ error, status });
   const request = parseTripRequest(fields);
-  if (typeof request === "string") return c.json({ error: request }, 400);
+  if (typeof request === "string") return fail(request);
   const { date, time, endDate, companionPurpose, description, country = "IN" } = fields;
-  if (!isCountry(country)) return c.json({ error: COUNTRY_ERROR }, 400);
+  if (!isCountry(country)) return fail(COUNTRY_ERROR);
   const pickup = (fields.from as Record<string, unknown>).address;
   const destination = (fields.to as Record<string, unknown>).address;
   if (typeof pickup !== "string" || !pickup.trim() || typeof destination !== "string" || !destination.trim()) {
-    return c.json({ error: "from and to need an address" }, 400);
+    return fail("from and to need an address");
   }
-  if (typeof date !== "string" || parseDay(date) === null) {
-    return c.json({ error: "date must be a date written as YYYY-MM-DD" }, 400);
-  }
-  if (typeof time !== "string" || !isSlotTime(time)) {
-    return c.json({ error: "time must be HH:MM on the hour or half hour" }, 400);
-  }
+  if (typeof date !== "string" || parseDay(date) === null) return fail("date must be a date written as YYYY-MM-DD");
+  if (typeof time !== "string" || !isSlotTime(time)) return fail("time must be HH:MM on the hour or half hour");
   // The last day has to agree with the number of days, so the two can't disagree
   const lastDay = addDays(date, request.days - 1);
   if (request.days > 1 && endDate !== lastDay) {
-    return c.json({ error: `endDate must be ${lastDay}, the last of the ${request.days} days from date` }, 400);
+    return fail(`endDate must be ${lastDay}, the last of the ${request.days} days from date`);
   }
   if (request.days === 1 && endDate !== undefined && endDate !== date) {
-    return c.json({ error: "endDate must be the same as date for a one-day booking (or left out)" }, 400);
+    return fail("endDate must be the same as date for a one-day booking (or left out)");
   }
-  if (description !== undefined && typeof description !== "string") {
-    return c.json({ error: "description must be text" }, 400);
-  }
+  if (description !== undefined && typeof description !== "string") return fail("description must be text");
 
   const start = zonedTimeToUtc(date, time, BUSINESS_TIMEZONE);
   if (start.getTime() - Date.now() < MIN_NOTICE_HOURS * HOUR_MS) {
-    return c.json({ error: `Bookings have to start at least ${MIN_NOTICE_HOURS} hours from now` }, 400);
+    return fail(`Bookings have to start at least ${MIN_NOTICE_HOURS} hours from now`);
   }
 
   const result = await workOutTrip(request);
-  if ("error" in result) return c.json({ error: result.error }, result.status);
+  if ("error" in result) return fail(result.error, result.status);
   const { trip, serviceType } = result;
+  if ((serviceType === AIRPORT_TRANSFER) !== airportTransfer) {
+    return fail(
+      airportTransfer
+        ? `${request.serviceId} isn't an airport transfer`
+        : "Airport transfers are booked with POST /bookings/airport-transfer",
+    );
+  }
+  if (airportTransfer && request.days !== 1) return fail("An airport transfer leg is on one day");
   // Converted once, here: the price stays the same until it's paid
   const { quote, currency } = quoteForCountry(result.quote, country, await exchangeRates());
 
@@ -473,18 +483,18 @@ bookingRoutes.post("/", async (c) => {
   let purpose: CompanionPurpose | null = null;
   if (serviceType === "companion") {
     if (!COMPANION_PURPOSES.includes(companionPurpose as CompanionPurpose)) {
-      return c.json({ error: `companionPurpose must be one of ${COMPANION_PURPOSES.join(", ")}` }, 400);
+      return fail(`companionPurpose must be one of ${COMPANION_PURPOSES.join(", ")}`);
     }
     purpose = companionPurpose as CompanionPurpose;
   } else if (companionPurpose !== undefined) {
-    return c.json({ error: "Only a companion booking has a companionPurpose" }, 400);
+    return fail("Only a companion booking has a companionPurpose");
   }
 
   const times = bookingTimes(start, trip, trip.onSiteMinutes, request.days);
   const [fullDay] = await fullDays(date, lastDay);
   if (fullDay) {
-    return c.json(
-      { error: request.days > 1 ? `${fullDay} is fully booked. Please pick other days.` : "That day is fully booked. Please pick another day." },
+    return fail(
+      request.days > 1 ? `${fullDay} is fully booked. Please pick other days.` : "That day is fully booked. Please pick another day.",
       409,
     );
   }
@@ -493,56 +503,177 @@ bookingRoutes.post("/", async (c) => {
   // helper is picked by the admin when approving.
   if (quote.approvalMode === "auto") {
     const helpers = await findAvailableHelpers({ start: times.jobStartsAt, end: times.endsAt });
-    if (helpers.length === 0) {
-      return c.json({ error: "No helper is free for that time any more. Please pick another one." }, 409);
-    }
+    if (helpers.length === 0) return fail("No helper is free for that time any more. Please pick another one.", 409);
   }
 
   const auto = quote.approvalMode === "auto";
-  const bookingId = `bk_${randomBytes(8).toString("hex")}`;
+  const values = {
+    serviceId: request.serviceId,
+    companionPurpose: purpose,
+    vehicleSource: request.vehicleSource,
+    description: typeof description === "string" && description.trim() ? description.trim() : null,
+    pickup: pickup.trim(),
+    destination: destination.trim(),
+    dateTime: start,
+    // The driver's waiting time or the companion's service time
+    serviceHrs: (trip.onSiteMinutes / 60).toFixed(1),
+    jobStartsAt: times.jobStartsAt,
+    endsAt: times.endsAt,
+    plannedEndsAt: times.endsAt,
+    effortHrs: times.effortHrs.toFixed(1),
+    blockedUntil: times.blockedUntil,
+    // Path B: the admin sets the price, and this rate, with the quote
+    overrunRate: auto ? quote.overrunRate : 0,
+    approvalMode: quote.approvalMode,
+    approvalStatus: auto ? "awaiting_payment" : "pending_approval",
+    quoteAmount: auto ? quote.amount : null,
+    currency,
+    confirmBy: times.confirmBy,
+    paymentStatus: "unpaid",
+  } satisfies Omit<BookingValues, "bookingId" | "userId">;
+  const response = {
+    approvalMode: quote.approvalMode,
+    approvalStatus: values.approvalStatus,
+    quoteAmount: values.quoteAmount,
+    currency,
+    dateTime: start,
+    jobStartsAt: times.jobStartsAt,
+    endsAt: times.endsAt,
+    ...(auto ? {} : { reason: quote.reason }),
+  };
+  return { values, response };
+}
+
+type PreparedBooking = Exclude<Awaited<ReturnType<typeof prepareBooking>>, { error: string }>;
+
+const newBookingId = () => `bk_${randomBytes(8).toString("hex")}`;
+
+// POST /bookings   (Authorization: Bearer <token from the web app's /api/rt-token>)
+//   { serviceId, vehicleSource, from: { lat, lng, address }, to: { lat, lng, address },
+//     onSiteMinutes, date: "YYYY-MM-DD", time: "HH:MM", roundTrip?, days?, endDate?,
+//     companionPurpose?, description?, country? }
+// country (IN, GB, US, CA or IE, default IN) sets the currency the booking is charged in.
+// → 201 { bookingId, approvalMode, approvalStatus, quoteAmount, currency, ... }
+// A job over several days sends days and endDate, its last day (date + days − 1).
+// It goes to an admin, and takes a slot on every day from date to endDate.
+// Saves the signed-in customer's booking. Path A (auto) isn't a booking until it's
+// paid right after (POST /payments/orders), which assigns a helper; path B (admin)
+// waits for an admin's quote. Airport transfers use POST /bookings/airport-transfer.
+bookingRoutes.post("/", async (c) => {
+  const userId = await signedInUserId(c);
+  if (!userId) return c.json({ error: "Please sign in to book" }, 401);
+
+  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  const prepared = await prepareBooking(body ?? {});
+  if ("error" in prepared) return c.json({ error: prepared.error }, prepared.status);
+
+  const bookingId = newBookingId();
+  await db.insert(bookings).values({ ...prepared.values, bookingId, userId });
+  // Path A gets its email once it's paid. Not awaited, so the customer doesn't wait for it.
+  if (prepared.values.approvalMode === "admin") void sendBookingEmail(bookingId, "requested");
+
+  return c.json({ bookingId, ...prepared.response }, 201);
+});
+
+// One leg of an airport transfer from the request body, as POST /bookings fields, or an
+// error message. The airport end is set from AIRPORTS, never taken from the browser.
+// The outbound leg goes from the customer's place to the airport; the return leg from
+// an airport (not necessarily the same one) to any place.
+function airportLegFields(
+  leg: unknown,
+  direction: "to_airport" | "from_airport",
+  shared: { description: unknown; country: unknown },
+) {
+  const name = direction === "to_airport" ? "outbound" : "return";
+  const { airport, date, time, place } = (leg ?? {}) as Record<string, unknown>;
+  if (!isAirportCode(airport)) return `${name}.airport must be "cok" or "trv"`;
+  const point = parseLatLng(place);
+  const address = (place as Record<string, unknown> | undefined)?.address;
+  if (!point || typeof address !== "string" || !address.trim()) {
+    return `${name}.place must be { lat, lng, address }`;
+  }
+  const airportEnd = { lat: AIRPORTS[airport].lat, lng: AIRPORTS[airport].lng, address: AIRPORTS[airport].address };
+  const placeEnd = { ...point, address };
+  return {
+    airport: airport as AirportCode,
+    fields: {
+      serviceId: AIRPORT_TRANSFER_SERVICE_ID,
+      vehicleSource: "ours",
+      onSiteMinutes: 0,
+      from: direction === "to_airport" ? placeEnd : airportEnd,
+      to: direction === "to_airport" ? airportEnd : placeEnd,
+      date,
+      time,
+      ...shared,
+    } as Record<string, unknown>,
+  };
+}
+
+// POST /bookings/airport-transfer   (Authorization: Bearer <token from the web app's /api/rt-token>)
+//   { outbound?: { place: { lat, lng, address }, airport: "cok" | "trv", date, time },
+//     return?:   { airport: "cok" | "trv", place: { lat, lng, address }, date, time },
+//     description?, country? }
+// → 201 { outbound?: { bookingId, ... }, return?: { bookingId, ... } }  (each as POST /bookings answers)
+// An airport transfer in a Lemmido vehicle: the customer's place to the airport, and/or
+// back from an airport (either one) to any place, each leg at its own date and time.
+// Each leg is its own booking, priced and paid on its own (POST /payments/orders), and
+// the two point at each other (linked_booking_id). Both are saved, or neither.
+bookingRoutes.post("/airport-transfer", async (c) => {
+  const userId = await signedInUserId(c);
+  if (!userId) return c.json({ error: "Please sign in to book" }, 401);
+
+  const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+  const shared = { description: body.description, country: body.country };
+  if (body.outbound === undefined && body.return === undefined) {
+    return c.json({ error: "Book an outbound leg, a return leg, or both" }, 400);
+  }
+
+  const legs: { direction: "to_airport" | "from_airport"; airport: AirportCode; fields: Record<string, unknown> }[] = [];
+  for (const [direction, leg] of [["to_airport", body.outbound], ["from_airport", body.return]] as const) {
+    if (leg === undefined) continue;
+    const parsed = airportLegFields(leg, direction, shared);
+    if (typeof parsed === "string") return c.json({ error: parsed }, 400);
+    legs.push({ direction, ...parsed });
+  }
+
+  const prepared: (PreparedBooking & (typeof legs)[number] & { bookingId: string })[] = [];
+  for (const leg of legs) {
+    const result = await prepareBooking(leg.fields, true);
+    const name = leg.direction === "to_airport" ? "Outbound" : "Return";
+    if ("error" in result) return c.json({ error: `${name} trip: ${result.error}` }, result.status);
+    prepared.push({ ...leg, ...result, bookingId: newBookingId() });
+  }
+  const [first, second] = prepared;
+  if (first && second && second.values.dateTime.getTime() <= first.values.dateTime.getTime()) {
+    return c.json({ error: "The return trip has to be after the outbound one" }, 400);
+  }
 
   await db.transaction(async (tx) => {
-    await tx.insert(bookings).values({
-      bookingId,
-      userId,
-      serviceId: request.serviceId,
-      companionPurpose: purpose,
-      vehicleSource: request.vehicleSource,
-      description: typeof description === "string" && description.trim() ? description.trim() : null,
-      pickup: pickup.trim(),
-      destination: destination.trim(),
-      dateTime: start,
-      // The driver's waiting time or the companion's service time
-      serviceHrs: (trip.onSiteMinutes / 60).toFixed(1),
-      jobStartsAt: times.jobStartsAt,
-      endsAt: times.endsAt,
-      plannedEndsAt: times.endsAt,
-      effortHrs: times.effortHrs.toFixed(1),
-      blockedUntil: times.blockedUntil,
-      // Path B: the admin sets the price, and this rate, with the quote
-      overrunRate: auto ? quote.overrunRate : 0,
-      approvalMode: quote.approvalMode,
-      approvalStatus: auto ? "awaiting_payment" : "pending_approval",
-      quoteAmount: auto ? quote.amount : null,
-      currency,
-      confirmBy: times.confirmBy,
-      paymentStatus: "unpaid",
-    });
+    for (const leg of prepared) {
+      await tx.insert(bookings).values({
+        ...leg.values,
+        bookingId: leg.bookingId,
+        userId,
+        airport: leg.airport,
+        airportDirection: leg.direction,
+      });
+    }
+    // Saved first, so each can point at the other
+    if (first && second) {
+      await tx.update(bookings).set({ linkedBookingId: second.bookingId }).where(eq(bookings.bookingId, first.bookingId));
+      await tx.update(bookings).set({ linkedBookingId: first.bookingId }).where(eq(bookings.bookingId, second.bookingId));
+    }
   });
-  // Path A gets its email once it's paid. Not awaited, so the customer doesn't wait for it.
-  if (!auto) void sendBookingEmail(bookingId, "requested");
+  for (const leg of prepared) {
+    if (leg.values.approvalMode === "admin") void sendBookingEmail(leg.bookingId, "requested");
+  }
 
+  const answer = (leg: (typeof prepared)[number] | undefined) =>
+    leg ? { bookingId: leg.bookingId, ...leg.response } : undefined;
   return c.json(
     {
-      bookingId,
-      approvalMode: quote.approvalMode,
-      approvalStatus: auto ? "awaiting_payment" : "pending_approval",
-      quoteAmount: auto ? quote.amount : null,
-      currency,
-      dateTime: start,
-      jobStartsAt: times.jobStartsAt,
-      endsAt: times.endsAt,
-      ...(auto ? {} : { reason: quote.reason }),
+      outbound: answer(prepared.find((leg) => leg.direction === "to_airport")),
+      return: answer(prepared.find((leg) => leg.direction === "from_airport")),
     },
     201,
   );

@@ -15,3 +15,4 @@ export * from "./booking-times.ts";
 export * from "./pricing.ts";
 export * from "./currency.ts";
 export * from "./trip.ts";
+export * from "./airports.ts";

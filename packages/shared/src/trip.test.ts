@@ -58,6 +58,31 @@ test("a one-way driver doesn't wait; a round-trip driver and a companion do", ()
   assert.equal(hasOnSiteTime("driver", false), false);
   assert.equal(hasOnSiteTime("driver", true), true);
   assert.equal(hasOnSiteTime("companion", false), true);
+  assert.equal(hasOnSiteTime("airport_transfer", false), false);
+});
+
+test("an airport transfer leg is one way and priced per km with no waiting", () => {
+  assert.equal(isRoundTrip("airport_transfer", "ours", true), false);
+  // 77 km × ₹25 = ₹1,925; delays are charged at the waiting rate
+  const trip = tripFromLegs(LEGS, 0);
+  const quote = priceBooking({
+    serviceType: "airport_transfer",
+    vehicleSource: "ours",
+    distanceKm: trip.distanceKm,
+    driveMinutes: trip.driveMinutes,
+    onSiteMinutes: 0,
+    rates: { per_km: 2500, waiting_hour: 2000 },
+  });
+  assert.deepEqual(quote, {
+    approvalMode: "auto",
+    amount: 192_500,
+    travelAmount: 192_500,
+    onSiteAmount: 0,
+    billedKm: 77,
+    billedDriveHrs: null,
+    billedOnSiteHrs: 0,
+    overrunRate: 2000,
+  });
 });
 
 test("customer's vehicle: every leg's drive time, rounded once, at the drive hour rate", () => {
