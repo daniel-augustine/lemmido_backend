@@ -36,15 +36,25 @@ export async function signedInAdminId(c: Context): Promise<string | null> {
   return userId && (await userIsAdmin(userId)) ? userId : null;
 }
 
-// Whether this user is an active admin. The token only carries the user id, so
-// the role comes from the database (and a role change applies immediately).
-export async function userIsAdmin(userId: string): Promise<boolean> {
+// Whether this user has `role` and isn't deactivated. The token only carries the
+// user id, so the role comes from the database (and a role change applies immediately).
+async function userHasRole(userId: string, role: "admin" | "employee"): Promise<boolean> {
   const [user] = await db
     .select({ role: users.role, deactivatedAt: users.deactivatedAt })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  return user?.role === "admin" && user.deactivatedAt === null;
+  return user?.role === role && user.deactivatedAt === null;
+}
+
+// Whether this user is an active admin
+export function userIsAdmin(userId: string): Promise<boolean> {
+  return userHasRole(userId, "admin");
+}
+
+// Whether this user is an active helper (role employee)
+export function userIsHelper(userId: string): Promise<boolean> {
+  return userHasRole(userId, "employee");
 }
 
 // How long a tracking token works: long enough to keep watching through a job
