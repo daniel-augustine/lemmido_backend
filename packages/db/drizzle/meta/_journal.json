@@ -71,6 +71,13 @@
       "when": 1796491371890,
       "tag": "0009_airport_transfer",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796789508412,
+      "tag": "0010_helper_profiles",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
 export * from "./enums.ts";
 export * from "./users.ts";
+export * from "./helper-profiles.ts";
 export * from "./auth.ts";
 export * from "./services.ts";
 export * from "./service-rates.ts";

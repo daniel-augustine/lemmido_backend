@@ -48,6 +48,8 @@ serve({ fetch: app.fetch, port: PORT }, async (info) => {
   console.log(`  POST ${url}/payments/orders {bookingId} (signed in)`);
   console.log(`  POST ${url}/payments/confirm {bookingId, orderId, paymentId, signature} (signed in)`);
   console.log(`  POST ${url}/payments/webhook (Razorpay)`);
+  console.log(`  GET|POST ${url}/admin/helpers, GET|PATCH ${url}/admin/helpers/:id (admin)`);
+  console.log(`  GET ${url}/helper/profile (helper)`);
   console.log(`  GET ${url}/tour-packages`);
   console.log(`  GET ${url}/staycations`);
   console.log(`  CORS allowed for: ${WEB_ORIGINS.join(", ")}`);

@@ -6,6 +6,7 @@ import { adminAlerts, bookings, bookingsAreOpen, db, serviceRates, services, use
 import { ON_SITE_KIND } from "@lemmido/shared";
 import { checkHelperAvailability, findAvailableHelpers, lockActiveHelper } from "../helper-availability.ts";
 import { signedInUserId, userIsAdmin } from "../auth.ts";
+import { adminHelperRoutes } from "./admin-helpers.ts";
 import { approveSchema, cancelSchema, changeHelperSchema, denySchema } from "./admin.schemas.ts";
 
 type Variables = { adminId: string };
@@ -37,6 +38,9 @@ adminRoutes.use("/alerts/:id/*", async (c, next) => {
   }
   await next();
 });
+
+// Adding helpers and editing their profiles (after the admin check above)
+adminRoutes.route("/helpers", adminHelperRoutes);
 
 // Unexpected failures in admin routes keep the admin error shape
 adminRoutes.onError((error, c) => {

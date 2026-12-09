@@ -1,7 +1,8 @@
 import { Hono } from "hono";
 import { and, asc, eq, inArray, type SQL } from "drizzle-orm";
-import { bookings, bookingsAreOpen, db, services, users } from "@lemmido/db";
+import { bookings, bookingsAreOpen, db, helperProfiles, services, users } from "@lemmido/db";
 import { signedInUserId, userIsHelper } from "../auth.ts";
+import { ageFrom } from "./admin-helpers.ts";
 
 type Variables = { helperId: string };
 
@@ -63,6 +64,44 @@ function jobsQuery(helperId: string, extra?: SQL) {
     .leftJoin(users, eq(users.id, bookings.userId))
     .where(and(eq(bookings.helperId, helperId), inArray(bookings.approvalStatus, [...bookingsAreOpen]), extra));
 }
+
+// GET /helper/profile → my profile, as the admin entered it (empty fields when
+// they haven't yet)
+helperRoutes.get("/profile", async (c) => {
+  const [row] = await db
+    .select({
+      name: users.name,
+      email: users.email,
+      phoneNumber: users.phoneNumber,
+      image: users.image,
+      title: helperProfiles.title,
+      dateOfBirth: helperProfiles.dateOfBirth,
+      experienceYears: helperProfiles.experienceYears,
+      location: helperProfiles.location,
+      about: helperProfiles.about,
+      skills: helperProfiles.skills,
+      languages: helperProfiles.languages,
+      idVerified: helperProfiles.idVerified,
+      policeVerified: helperProfiles.policeVerified,
+    })
+    .from(users)
+    .leftJoin(helperProfiles, eq(helperProfiles.userId, users.id))
+    .where(eq(users.id, c.get("helperId")))
+    .limit(1);
+  if (!row) return c.json(helperError("NOT_FOUND", "Profile not found"), 404);
+  const { dateOfBirth, ...profile } = row;
+  return c.json({
+    profile: {
+      ...profile,
+      title: profile.title ?? "Professional Helper",
+      skills: profile.skills ?? [],
+      languages: profile.languages ?? [],
+      idVerified: profile.idVerified ?? false,
+      policeVerified: profile.policeVerified ?? false,
+      age: ageFrom(dateOfBirth),
+    },
+  });
+});
 
 // GET /helper/jobs → the open bookings assigned to me, soonest first. Completed
 // jobs are included so the app can show today's finished ones.
