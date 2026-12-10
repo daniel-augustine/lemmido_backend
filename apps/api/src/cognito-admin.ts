@@ -37,7 +37,6 @@ export class CognitoUserError extends Error {
 
 // Exceptions caused by what the admin typed, rather than by our setup
 const USER_ERRORS: Record<string, { code: string; message: string }> = {
-  UsernameExistsException: { code: "USERNAME_TAKEN", message: "That username is taken. Please pick another one." },
   AliasExistsException: { code: "EMAIL_IN_USE", message: "Another account already uses that email address." },
   InvalidParameterException: { code: "VALIDATION", message: "Cognito didn't accept those details." },
   UnsupportedUserStateException: { code: "ALREADY_ACTIVE", message: "This helper has already set their password, so there's no invite to resend." },
@@ -58,8 +57,8 @@ async function call<T>(send: () => Promise<T>): Promise<T> {
   }
 }
 
-// Creates the login and has Cognito email the invite: the username and a temporary
-// password, which they change the first time they sign in. Returns the Cognito sub,
+// Creates the login and has Cognito email the invite with a temporary password (they
+// sign in with their email), which they change the first time they sign in. Returns the Cognito sub,
 // the id better-auth stores as the account id.
 export async function inviteUser(user: { username: string; email: string; name: string; phoneNumber: string }) {
   const { client, userPoolId } = pool();
@@ -118,7 +117,8 @@ export async function setUserEnabled(username: string, enabled: boolean) {
   await call(() => client.send(new Command({ UserPoolId: userPoolId, Username: username })));
 }
 
-// Undoes inviteUser when saving the helper fails afterwards
+// Deletes the login: when deleting a helper-only account, and to undo inviteUser when
+// saving the helper fails afterwards
 export async function deleteUser(username: string) {
   const { client, userPoolId } = pool();
   await client.send(new AdminDeleteUserCommand({ UserPoolId: userPoolId, Username: username }));

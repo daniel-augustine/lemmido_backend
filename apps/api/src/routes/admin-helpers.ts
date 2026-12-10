@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { and, asc, count, eq, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import { account, bookings, bookingsAreOpen, db, HELPER_SKILLS, helperProfiles, users } from "@lemmido/db";
+import { account, adminAlerts, bookings, bookingsAreOpen, db, HELPER_SKILLS, helperProfiles, users } from "@lemmido/db";
 import {
   CognitoSetupError,
   CognitoUserError,
@@ -75,12 +75,7 @@ const phoneNumber = z.string().trim().regex(/^\+[1-9][0-9]{6,14}$/, "use the int
 
 const createHelperSchema = z.object({
   name,
-  // Their Cognito username. The pool lets people sign in with their email as well,
-  // so it can't itself look like an email.
-  username: z
-    .string()
-    .trim()
-    .regex(/^[A-Za-z0-9._-]{3,64}$/, "3–64 letters, numbers, dots, dashes or underscores"),
+  // What they sign in with (an alias in the pool); also where the invite goes
   email: z.email().trim().toLowerCase().max(255),
   phone_number: phoneNumber,
   ...profileFields,
@@ -113,6 +108,8 @@ const helperColumns = {
   image: users.image,
   deactivatedAt: users.deactivatedAt,
   createdAt: users.createdAt,
+  // Whether they also signed up as a customer: deleting them then only removes the helper role
+  customerAccount: users.customerAccount,
   // Drizzle treats the whole object as missing (no profile row) when its FIRST column
   // is null, so that must be a NOT NULL one: title, not cognitoUsername
   profile: {
@@ -177,8 +174,9 @@ adminHelperRoutes.get("/:id", async (c) => {
   return c.json({ helper });
 });
 
-// POST /admin/helpers { name, username, email, phone_number, ...profile }
-// → 201 { helper }. Cognito emails them the username and a temporary password.
+// POST /admin/helpers { name, email, phone_number, ...profile }
+// → 201 { helper }. Cognito emails them a temporary password; they sign in with their
+// email. Cognito still needs a username, so a random id is made (never shown).
 adminHelperRoutes.post("/", async (c) => {
   const parsed = createHelperSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json(validationError(parsed.error), 400);
@@ -195,7 +193,10 @@ adminHelperRoutes.post("/", async (c) => {
   }
   if (clash) return c.json(adminError("PHONE_IN_USE", "Another account already uses that phone number."), 409);
 
-  const { sub } = await inviteUser({ username: body.username, email: body.email, name: body.name, phoneNumber: body.phone_number });
+  // A plain UUID: it can't look like an email (the pool has email as an alias), and the
+  // web app never uses one as a display name
+  const username = randomUUID();
+  const { sub } = await inviteUser({ username, email: body.email, name: body.name, phoneNumber: body.phone_number });
 
   const userId = randomUUID();
   try {
@@ -212,11 +213,11 @@ adminHelperRoutes.post("/", async (c) => {
       });
       // Linked up front, so their first sign-in finds this user rather than making a customer
       await tx.insert(account).values({ id: randomUUID(), accountId: sub, providerId: "cognito", userId });
-      await tx.insert(helperProfiles).values({ userId, cognitoUsername: body.username, ...profileValues(body) });
+      await tx.insert(helperProfiles).values({ userId, cognitoUsername: username, ...profileValues(body) });
     });
   } catch (error) {
     // Don't leave a login behind that has no user
-    await deleteUser(body.username).catch((e) => console.error("[helpers] Couldn't remove the Cognito user after a failed save:", e));
+    await deleteUser(username).catch((e) => console.error("[helpers] Couldn't remove the Cognito user after a failed save:", e));
     throw error;
   }
 
@@ -302,4 +303,57 @@ adminHelperRoutes.post("/:id/reactivate", async (c) => {
   if (username) await setUserEnabled(username, true);
   await db.update(users).set({ deactivatedAt: null }).where(eq(users.id, id));
   return c.json({ helper: await findHelper(id) });
+});
+
+// DELETE /admin/helpers/:id → { result: "customer" | "deleted" }
+// Takes away the helper role. Someone who also signed up as a customer stays one: their
+// role becomes customer, their helper profile goes, and their login stays (switched
+// back on if they were deactivated). Anyone else is deleted outright: their Cognito
+// login, then their user row (profile, sessions and accounts go with it).
+// Refused while they have upcoming jobs, and for a helper-only account that has past
+// jobs or alerts: bookings keep their helper, so deactivate those instead.
+adminHelperRoutes.delete("/:id", async (c) => {
+  const id = c.req.param("id");
+  const helper = await findHelper(id);
+  if (!helper) return c.json(adminError("HELPER_NOT_FOUND", "Helper not found"), 404);
+  if (helper.upcomingJobs > 0) {
+    return c.json(
+      adminError("HAS_JOBS", `This helper still has ${helper.upcomingJobs} upcoming job${helper.upcomingJobs === 1 ? "" : "s"}. Move them to another helper first.`),
+      409,
+    );
+  }
+  const username = helper.profile?.cognitoUsername;
+
+  if (helper.customerAccount) {
+    // Their login is also their customer login: keep it, and make sure it works
+    if (username && helper.deactivatedAt) await setUserEnabled(username, true);
+    await db.transaction(async (tx) => {
+      await tx.update(users).set({ role: "customer", deactivatedAt: null }).where(eq(users.id, id));
+      await tx.delete(helperProfiles).where(eq(helperProfiles.userId, id));
+    });
+    return c.json({ result: "customer" });
+  }
+
+  const [jobs] = await db.select({ n: count() }).from(bookings).where(eq(bookings.helperId, id));
+  const [alerts] = await db.select({ n: count() }).from(adminAlerts).where(eq(adminAlerts.helperId, id));
+  const history = (jobs?.n ?? 0) + (alerts?.n ?? 0);
+  if (history > 0) {
+    return c.json(
+      adminError(
+        "HAS_HISTORY",
+        "This helper has past jobs, and those bookings keep their helper on record, so they can't be deleted. Deactivate them instead.",
+      ),
+      409,
+    );
+  }
+
+  // Cognito first: if the user row went first and this failed, the login would be left
+  // with nothing to manage it from. Already gone (or never made, for seeded helpers) is fine.
+  if (username) {
+    await deleteUser(username).catch((error: Error) => {
+      if (error.name !== "UserNotFoundException") throw error;
+    });
+  }
+  await db.delete(users).where(eq(users.id, id));
+  return c.json({ result: "deleted" });
 });
