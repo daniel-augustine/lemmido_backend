@@ -348,6 +348,7 @@ Example rows (from the sketch):
 | effort_hrs | NUMERIC(4,1) | No | `ends_at` − `job_starts_at`. 9 or less can be auto-approved; more needs an admin |
 | blocked_until | TIMESTAMPTZ | No | When the helper is free again: `ends_at` + 8 h break if `effort_hrs` is more than 9, else `ends_at`. See [7](#7-helper-assignment-and-availability) |
 | job_status | `scheduled` \| `in_progress` \| `running_over` \| `completed` | No | Set by the helper in the app. Default `scheduled` |
+| job_stage | VARCHAR(30) | Yes | The helper's latest step within the job, e.g. `arrived` (see "Job steps" below). Null until the first |
 | expected_end_at | TIMESTAMPTZ | Yes | The helper's new estimate of when they'll be back at base, when `running_over` |
 | planned_ends_at | TIMESTAMPTZ | No | The original `ends_at`, kept when an overrun pushes `ends_at` later. Extra hours are counted from here |
 | completed_at | TIMESTAMPTZ | Yes | When the helper marked the job completed (back at base) |
@@ -465,6 +466,17 @@ scheduled ──start──▶ in_progress ──finish──▶ completed
               runs over  ▼   │ (still counts as in progress)
                      running_over ──finish──▶ completed
 ```
+
+**Job steps** (`bookings.job_stage`, and a `job_events` row per step with its time). The helper marks each step in the app; the first one starts the job (`scheduled → in_progress`) and `completed` finishes it (back at base, works out any extra bill). Steps only go forward, and can be skipped (e.g. "Finish job" when there's no return trip). Running over is separate and can happen at any step. The lists and their wording live in `apps/api/src/job-stages.ts`; the API sends each booking's list, so the apps keep no copy.
+
+| Service | Steps |
+|---|---|
+| driver | `on_the_way` → `arrived` (at pickup) → `picked_up` (trip started) → `at_destination` → `heading_back` → `dropped_off` → `completed` |
+| companion | same as driver, worded for the purpose ("At the hospital", "Home safely"…) |
+| airport_transfer | `on_the_way` → `arrived` (pickup, or the airport when `from_airport`) → `picked_up` → `dropped_off` → `completed` |
+| property | `on_the_way` → `arrived` (at the property) → `work_started` → `work_done` → `completed` |
+
+`job_events`: `event_id` (UUID), `booking_id` (deleted with the booking), `stage`, `at`, `helper_id` (who marked it; null if their account is deleted).
 
 What each step writes:
 
