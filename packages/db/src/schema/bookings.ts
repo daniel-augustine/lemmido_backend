@@ -59,6 +59,10 @@ export const bookings = pgTable(
 
     // Job lifecycle (set by the helper)
     jobStatus: jobStatus("job_status").notNull().default("scheduled"),
+    // The helper's latest step within the job, e.g. "arrived" or "picked_up". Which
+    // steps a service has, in order, is in apps/api/src/job-stages.ts; null until the
+    // first one. Each step taken is also a row in job_events, with its time.
+    jobStage: varchar("job_stage", { length: 30 }),
     expectedEndAt: timestamp("expected_end_at", { withTimezone: true }),
     plannedEndsAt: timestamp("planned_ends_at", { withTimezone: true }).notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),

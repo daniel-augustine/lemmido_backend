@@ -14,3 +14,6 @@ deploy/production.env
 
 # local VPS connection details
 deploy/vps.env
+
+# Cognito email previews (deploy/cognito-emails/preview.mjs)
+cognito-email-previews/

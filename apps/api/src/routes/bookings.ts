@@ -25,6 +25,7 @@ import {
   type Rates,
 } from "@lemmido/shared";
 import { NOT_A_CUSTOMER, signedInUserId, trackingToken, userIsCustomer } from "../auth.ts";
+import { jobProgress, stageLabel } from "../job-stages.ts";
 import { sendBookingEmail } from "../email.ts";
 import { exchangeRates } from "../exchange-rates.ts";
 import { fetchTripLegs, type LatLng } from "../google-routes.ts";
@@ -338,6 +339,7 @@ bookingRoutes.get("/mine", async (c) => {
       payBy: bookings.payBy,
       paymentStatus: bookings.paymentStatus,
       jobStatus: bookings.jobStatus,
+      jobStage: bookings.jobStage,
       helperAssigned: sql<boolean>`${bookings.helperId} is not null`,
       // Who the booking is for (name, phone) is in here until it has its own fields
       description: bookings.description,
@@ -353,14 +355,15 @@ bookingRoutes.get("/mine", async (c) => {
     .orderBy(desc(bookings.dateTime))
     .limit(MY_BOOKINGS_LIMIT);
 
-  return c.json({ bookings: rows });
+  // The current step in words, e.g. "Driver has arrived", for the list's status
+  return c.json({ bookings: rows.map((b) => ({ ...b, stageLabel: stageLabel(b, b.jobStage) })) });
 });
 
 // Statuses where a booking won't go ahead, so there's nothing to track
 const CLOSED_STATUSES = ["denied", "declined", "expired", "cancelled"];
 
 // GET /bookings/mine/:bookingId   (Authorization: Bearer <token from the web app's /api/rt-token>)
-// → { booking: {...}, helper: { name, phoneNumber } | null, tracking: { token } | null }
+// → { booking: {..., stageLabel, stages: [{ key, label, at }]}, helper: { name, phoneNumber } | null, tracking: { token } | null }
 // One of the signed-in customer's bookings, with everything the booking page shows.
 // tracking.token lets the realtime service (apps/realtime) send them the helper's live
 // location; it's only given while a helper is assigned and the job isn't over.
@@ -388,6 +391,7 @@ bookingRoutes.get("/mine/:bookingId", async (c) => {
         serviceHrs: bookings.serviceHrs,
         effortHrs: bookings.effortHrs,
         jobStatus: bookings.jobStatus,
+        jobStage: bookings.jobStage,
         expectedEndAt: bookings.expectedEndAt,
         completedAt: bookings.completedAt,
         overrunRate: bookings.overrunRate,
@@ -426,7 +430,8 @@ bookingRoutes.get("/mine/:bookingId", async (c) => {
   const trackable =
     helperId !== null && booking.jobStatus !== "completed" && !CLOSED_STATUSES.includes(booking.approvalStatus);
   return c.json({
-    booking,
+    // stages: the helper's steps for this service, each with when it was marked
+    booking: { ...booking, ...(await jobProgress(booking.bookingId, booking, booking.jobStage)) },
     helper: helperId ? { name: helperName, phoneNumber: helperPhone } : null,
     tracking: trackable ? { token: await trackingToken(userId, helperId, booking.bookingId) } : null,
   });

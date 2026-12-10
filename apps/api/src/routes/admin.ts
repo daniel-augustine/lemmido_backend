@@ -6,6 +6,7 @@ import { adminAlerts, bookings, bookingsAreOpen, db, serviceRates, services, use
 import { ON_SITE_KIND } from "@lemmido/shared";
 import { checkHelperAvailability, findAvailableHelpers, lockActiveHelper } from "../helper-availability.ts";
 import { signedInUserId, userIsAdmin } from "../auth.ts";
+import { jobProgress } from "../job-stages.ts";
 import { adminHelperRoutes } from "./admin-helpers.ts";
 import { approveSchema, cancelSchema, changeHelperSchema, denySchema } from "./admin.schemas.ts";
 
@@ -263,6 +264,7 @@ adminRoutes.get("/bookings/:id", async (c) => {
       serviceHrs: bookings.serviceHrs,
       effortHrs: bookings.effortHrs,
       jobStatus: bookings.jobStatus,
+      jobStage: bookings.jobStage,
       expectedEndAt: bookings.expectedEndAt,
       completedAt: bookings.completedAt,
       overrunRate: bookings.overrunRate,
@@ -314,6 +316,8 @@ adminRoutes.get("/bookings/:id", async (c) => {
       serviceHrs: row.serviceHrs,
       effortHrs: row.effortHrs,
       jobStatus: row.jobStatus,
+      // The helper's steps for this service, each with when it was marked
+      ...(await jobProgress(row.bookingId, row, row.jobStage)),
       expectedEndAt: row.expectedEndAt,
       completedAt: row.completedAt,
       overrunRate: row.overrunRate,

@@ -1,8 +1,9 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { and, asc, eq, inArray, type SQL } from "drizzle-orm";
-import { bookings, bookingsAreOpen, db, helperProfiles, services, users } from "@lemmido/db";
+import { bookings, bookingsAreOpen, db, helperProfiles, jobEvents, services, users } from "@lemmido/db";
 import { signedInUserId, userIsHelper } from "../auth.ts";
 import { ageFrom } from "./admin-helpers.ts";
+import { stageLabel, stagesFor, type Stage } from "../job-stages.ts";
 
 type Variables = { helperId: string };
 
@@ -51,6 +52,7 @@ const jobColumns = {
   serviceHrs: bookings.serviceHrs,
   approvalStatus: bookings.approvalStatus,
   jobStatus: bookings.jobStatus,
+  jobStage: bookings.jobStage,
   customerName: users.name,
   customerPhone: users.phoneNumber,
 };
@@ -107,82 +109,138 @@ helperRoutes.get("/profile", async (c) => {
 // jobs are included so the app can show today's finished ones.
 helperRoutes.get("/jobs", async (c) => {
   const jobs = await jobsQuery(c.get("helperId")).orderBy(asc(bookings.jobStartsAt));
-  return c.json({ jobs });
+  return c.json({ jobs: jobs.map(withStages) });
 });
 
-// GET /helper/jobs/:id → one of my jobs
+// GET /helper/jobs/:id → one of my jobs, with its steps and when each was marked
 helperRoutes.get("/jobs/:id", async (c) => {
-  const [job] = await jobsQuery(c.get("helperId"), eq(bookings.bookingId, c.req.param("id"))).limit(1);
+  const job = await findJob(c.get("helperId"), c.req.param("id"));
   if (!job) return c.json(helperError("JOB_NOT_FOUND", "Job not found"), 404);
   return c.json({ job });
 });
 
-// POST /helper/jobs/:id/start → scheduled ──start──▶ in_progress.
-// Only a confirmed (paid) booking can be started.
-helperRoutes.post("/jobs/:id/start", async (c) => {
-  const [job] = await db
+type JobRow = Awaited<ReturnType<typeof jobsQuery>>[number];
+
+// A job with its service's steps (key, label, button text) and the current step's label
+function withStages(job: JobRow) {
+  return { ...job, stages: stagesFor(job), stageLabel: stageLabel(job, job.jobStage) };
+}
+
+async function findJob(helperId: string, bookingId: string) {
+  const [job] = await jobsQuery(helperId, eq(bookings.bookingId, bookingId)).limit(1);
+  if (!job) return null;
+  const events = await db
+    .select({ stage: jobEvents.stage, at: jobEvents.at })
+    .from(jobEvents)
+    .where(eq(jobEvents.bookingId, bookingId))
+    .orderBy(asc(jobEvents.at));
+  return { ...withStages(job), events };
+}
+
+// ---- Marking steps
+
+type StepResult = { ok: true } | { ok: false; code: string; message: string };
+
+// Moves one of my jobs on to `target` (a later step of its service, or "first" for
+// the first one). Steps only go forward; skipping ahead is allowed, so a helper can
+// finish a job whose later steps didn't happen. The first step starts the job, and
+// "completed" finishes it (see finishJob). Each step is recorded in job_events.
+async function markStep(helperId: string, bookingId: string, target: Stage | "first"): Promise<StepResult> {
+  return db.transaction(async (tx) => {
+    const [booking] = await tx
+      .select({
+        approvalStatus: bookings.approvalStatus,
+        jobStatus: bookings.jobStatus,
+        jobStage: bookings.jobStage,
+        plannedEndsAt: bookings.plannedEndsAt,
+        overrunRate: bookings.overrunRate,
+        serviceType: services.serviceType,
+        companionPurpose: bookings.companionPurpose,
+        airportDirection: bookings.airportDirection,
+      })
+      .from(bookings)
+      .innerJoin(services, eq(services.serviceId, bookings.serviceId))
+      .where(and(eq(bookings.bookingId, bookingId), eq(bookings.helperId, helperId)))
+      .for("update", { of: bookings })
+      .limit(1);
+    if (!booking) return { ok: false, code: "JOB_NOT_FOUND", message: "Job not found" };
+    if (booking.approvalStatus !== "confirmed") {
+      return { ok: false, code: "NOT_CONFIRMED", message: "This booking isn't confirmed yet, so the job can't be started." };
+    }
+    if (booking.jobStatus === "completed") return { ok: false, code: "ALREADY_COMPLETED", message: "This job is already completed." };
+
+    const stages = stagesFor(booking);
+    const current = booking.jobStage ? stages.findIndex((s) => s.key === booking.jobStage) : -1;
+    const next = target === "first" ? 0 : stages.findIndex((s) => s.key === target);
+    if (next < 0) return { ok: false, code: "UNKNOWN_STAGE", message: "That step isn't part of this job." };
+    if (next <= current) return { ok: false, code: "STAGE_PASSED", message: "This job is already past that step." };
+    if (stages[next]!.key === "completed" && booking.jobStatus === "scheduled") {
+      return { ok: false, code: "NOT_STARTED", message: "Start the job before finishing it." };
+    }
+
+    const at = new Date();
+    const stage = stages[next]!.key;
+    await tx.insert(jobEvents).values({ bookingId, stage, at, helperId });
+    if (stage === "completed") {
+      await finishJob(tx, bookingId, booking, at);
+    } else {
+      await tx
+        .update(bookings)
+        .set({
+          jobStage: stage,
+          // The first step starts the job; a job running over stays running over
+          ...(booking.jobStatus === "scheduled" ? { jobStatus: "in_progress" as const } : {}),
+          updatedAt: at,
+        })
+        .where(eq(bookings.bookingId, bookingId));
+    }
+    return { ok: true };
+  });
+}
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// in_progress | running_over ──finish──▶ completed. Sets completed_at and works out
+// the extra bill: completed_at − planned_ends_at, rounded up to the next half hour,
+// × overrun_rate.
+async function finishJob(tx: Tx, bookingId: string, booking: { plannedEndsAt: Date; overrunRate: number }, completedAt: Date) {
+  const overMs = completedAt.getTime() - booking.plannedEndsAt.getTime();
+  const overrunHrs = overMs > 0 ? Math.ceil(overMs / HALF_HOUR_MS) / 2 : 0;
+  const billed = overrunHrs > 0 && booking.overrunRate > 0;
+  await tx
     .update(bookings)
-    .set({ jobStatus: "in_progress", updatedAt: new Date() })
-    .where(
-      and(
-        eq(bookings.bookingId, c.req.param("id")),
-        eq(bookings.helperId, c.get("helperId")),
-        eq(bookings.approvalStatus, "confirmed"),
-        eq(bookings.jobStatus, "scheduled"),
-      ),
-    )
-    .returning({ bookingId: bookings.bookingId, jobStatus: bookings.jobStatus });
-  if (!job) return c.json(helperError("CANNOT_START", "This job can't be started (not yours, not confirmed, or already started)"), 409);
-  return c.json({ job });
+    .set({
+      jobStatus: "completed",
+      jobStage: "completed",
+      completedAt,
+      updatedAt: completedAt,
+      ...(billed
+        ? { overrunHrs: overrunHrs.toFixed(1), overrunAmount: Math.round(overrunHrs * booking.overrunRate), overrunStatus: "due" as const }
+        : {}),
+    })
+    .where(eq(bookings.bookingId, bookingId));
+}
+
+async function stepResponse(c: Context<{ Variables: Variables }>, result: StepResult) {
+  if (!result.ok) return c.json(helperError(result.code, result.message), result.code === "JOB_NOT_FOUND" ? 404 : 409);
+  return c.json({ job: await findJob(c.get("helperId"), c.req.param("id")!) });
+}
+
+// POST /helper/jobs/:id/stage { stage } → { job }. Marks the next step (or a later
+// one) of the job; see markStep. The steps are in the job's `stages`.
+helperRoutes.post("/jobs/:id/stage", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { stage?: unknown } | null;
+  if (typeof body?.stage !== "string") return c.json(helperError("VALIDATION", "stage is required"), 400);
+  return stepResponse(c, await markStep(c.get("helperId"), c.req.param("id"), body.stage as Stage));
 });
 
-// POST /helper/jobs/:id/complete → in_progress | running_over ──finish──▶ completed.
-// Sets completed_at and works out the extra bill: completed_at − planned_ends_at,
-// rounded up to the next half hour, × overrun_rate.
+// POST /helper/jobs/:id/start → { job }. Marks the first step: scheduled ──▶ in_progress.
+helperRoutes.post("/jobs/:id/start", async (c) => {
+  return stepResponse(c, await markStep(c.get("helperId"), c.req.param("id"), "first"));
+});
+
+// POST /helper/jobs/:id/complete → { job }. Marks "completed" from any step:
+// in_progress | running_over ──finish──▶ completed.
 helperRoutes.post("/jobs/:id/complete", async (c) => {
-  const helperId = c.get("helperId");
-  const bookingId = c.req.param("id");
-
-  const result = await db.transaction(async (tx) => {
-    const [booking] = await tx
-      .select({ jobStatus: bookings.jobStatus, plannedEndsAt: bookings.plannedEndsAt, overrunRate: bookings.overrunRate })
-      .from(bookings)
-      .where(and(eq(bookings.bookingId, bookingId), eq(bookings.helperId, helperId), eq(bookings.approvalStatus, "confirmed")))
-      .for("update")
-      .limit(1);
-    if (!booking || !["in_progress", "running_over"].includes(booking.jobStatus)) return null;
-
-    const completedAt = new Date();
-    const overMs = completedAt.getTime() - booking.plannedEndsAt.getTime();
-    const overrunHrs = overMs > 0 ? Math.ceil(overMs / HALF_HOUR_MS) / 2 : 0;
-    const billed = overrunHrs > 0 && booking.overrunRate > 0;
-
-    const [job] = await tx
-      .update(bookings)
-      .set({
-        jobStatus: "completed",
-        completedAt,
-        updatedAt: completedAt,
-        ...(billed
-          ? {
-              overrunHrs: overrunHrs.toFixed(1),
-              overrunAmount: Math.round(overrunHrs * booking.overrunRate),
-              overrunStatus: "due" as const,
-            }
-          : {}),
-      })
-      .where(eq(bookings.bookingId, bookingId))
-      .returning({
-        bookingId: bookings.bookingId,
-        jobStatus: bookings.jobStatus,
-        completedAt: bookings.completedAt,
-        overrunHrs: bookings.overrunHrs,
-        overrunAmount: bookings.overrunAmount,
-        overrunStatus: bookings.overrunStatus,
-      });
-    return job;
-  });
-
-  if (!result) return c.json(helperError("CANNOT_COMPLETE", "This job can't be completed (not yours, or not started)"), 409);
-  return c.json({ job: result });
+  return stepResponse(c, await markStep(c.get("helperId"), c.req.param("id"), "completed"));
 });
