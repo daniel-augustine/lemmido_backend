@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { bookings, db, serviceRates, services, users } from "@lemmido/db";
 import {
   AIRPORTS,
@@ -350,8 +350,8 @@ bookingRoutes.get("/mine", async (c) => {
     .from(bookings)
     .innerJoin(services, eq(services.serviceId, bookings.serviceId))
     .leftJoin(users, eq(users.id, bookings.helperId))
-    // One that isn't paid for yet isn't a booking
-    .where(and(eq(bookings.userId, userId), ne(bookings.approvalStatus, "awaiting_payment")))
+    // Unpaid ones too ("awaiting_payment"), so the customer can come back and pay
+    .where(eq(bookings.userId, userId))
     .orderBy(desc(bookings.dateTime))
     .limit(MY_BOOKINGS_LIMIT);
 
@@ -420,7 +420,6 @@ bookingRoutes.get("/mine/:bookingId", async (c) => {
       and(
         eq(bookings.bookingId, c.req.param("bookingId")),
         eq(bookings.userId, userId),
-        ne(bookings.approvalStatus, "awaiting_payment"),
       ),
     )
     .limit(1);

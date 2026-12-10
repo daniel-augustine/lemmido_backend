@@ -77,8 +77,9 @@ export const NOT_A_CUSTOMER = {
 // How long a tracking token works: long enough to keep watching through a job
 const TRACKING_TOKEN_TTL = "12h";
 
-// A token for the realtime service (apps/realtime) that lets the customer `customerId`
-// watch the live location of `helperId`, the helper on their booking `bookingId`
+// A token for the realtime service (apps/realtime) that lets `customerId` (the customer,
+// or an admin keeping an eye on the job)
+// watch the live location of `helperId`, the helper on booking `bookingId`
 export function trackingToken(customerId: string, helperId: string, bookingId: string) {
   return new SignJWT({ watch: helperId, booking: bookingId })
     .setProtectedHeader({ alg: "HS256" })

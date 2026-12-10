@@ -4,6 +4,7 @@ import { cors } from "hono/cors";
 import { pool } from "@lemmido/db";
 import { startBookingDeadlineJob } from "./expiry-job.ts";
 import { adminRoutes } from "./routes/admin.ts";
+import { adminTrackingRoutes } from "./routes/admin-tracking.ts";
 import { bookingRoutes } from "./routes/bookings.ts";
 import { helperRoutes } from "./routes/helper.ts";
 import { paymentRoutes } from "./routes/payments.ts";
@@ -20,6 +21,7 @@ app.use("*", cors({ origin: WEB_ORIGINS }));
 
 app.get("/health", (c) => c.text("ok"));
 app.route("/admin", adminRoutes);
+app.route("/admin/tracking", adminTrackingRoutes);
 app.route("/bookings", bookingRoutes);
 app.route("/helper", helperRoutes);
 app.route("/payments", paymentRoutes);
