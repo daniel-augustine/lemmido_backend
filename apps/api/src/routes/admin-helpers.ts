@@ -207,6 +207,8 @@ adminHelperRoutes.post("/", async (c) => {
         emailVerified: true,
         phoneNumber: body.phone_number,
         role: "employee",
+        // Helper only: they add a customer account themselves by signing up
+        customerAccount: false,
       });
       // Linked up front, so their first sign-in finds this user rather than making a customer
       await tx.insert(account).values({ id: randomUUID(), accountId: sub, providerId: "cognito", userId });

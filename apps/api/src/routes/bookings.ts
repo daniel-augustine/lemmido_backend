@@ -24,7 +24,7 @@ import {
   type AirportCode,
   type Rates,
 } from "@lemmido/shared";
-import { signedInUserId, trackingToken } from "../auth.ts";
+import { NOT_A_CUSTOMER, signedInUserId, trackingToken, userIsCustomer } from "../auth.ts";
 import { sendBookingEmail } from "../email.ts";
 import { exchangeRates } from "../exchange-rates.ts";
 import { fetchTripLegs, type LatLng } from "../google-routes.ts";
@@ -315,6 +315,7 @@ const MY_BOOKINGS_LIMIT = 100;
 bookingRoutes.get("/mine", async (c) => {
   const userId = await signedInUserId(c);
   if (!userId) return c.json({ error: "Please sign in to see your bookings" }, 401);
+  if (!(await userIsCustomer(userId))) return c.json(NOT_A_CUSTOMER, 403);
 
   const rows = await db
     .select({
@@ -366,6 +367,7 @@ const CLOSED_STATUSES = ["denied", "declined", "expired", "cancelled"];
 bookingRoutes.get("/mine/:bookingId", async (c) => {
   const userId = await signedInUserId(c);
   if (!userId) return c.json({ error: "Please sign in to see your bookings" }, 401);
+  if (!(await userIsCustomer(userId))) return c.json(NOT_A_CUSTOMER, 403);
 
   const [row] = await db
     .select({
@@ -562,6 +564,7 @@ const newBookingId = () => `bk_${randomBytes(8).toString("hex")}`;
 bookingRoutes.post("/", async (c) => {
   const userId = await signedInUserId(c);
   if (!userId) return c.json({ error: "Please sign in to book" }, 401);
+  if (!(await userIsCustomer(userId))) return c.json(NOT_A_CUSTOMER, 403);
 
   const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   const prepared = await prepareBooking(body ?? {});
@@ -621,6 +624,7 @@ function airportLegFields(
 bookingRoutes.post("/airport-transfer", async (c) => {
   const userId = await signedInUserId(c);
   if (!userId) return c.json({ error: "Please sign in to book" }, 401);
+  if (!(await userIsCustomer(userId))) return c.json(NOT_A_CUSTOMER, 403);
 
   const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
   const shared = { description: body.description, country: body.country };

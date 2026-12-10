@@ -27,6 +27,10 @@ export const users = pgTable(
     phoneNumberVerified: boolean("phone_number_verified").notNull().default(false),
     image: text("image"),
     role: roleEnum("role").notNull().default("customer"),
+    // Whether they can book as a customer. True for everyone who signs up; false for
+    // helpers an admin adds, until the helper signs up with the same username, email
+    // and password (lemmido_frontend /api/signup), which turns it on. Never automatic.
+    customerAccount: boolean("customer_account").notNull().default(true),
     // ISO country of the customer's site (IN, GB, CA, US); the booking currency follows it
     country: char("country", { length: 2 }),
     // IANA time zone, e.g. Europe/London, for showing times to the user

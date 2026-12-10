@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { and, eq } from "drizzle-orm";
 import { bookings, db } from "@lemmido/db";
-import { signedInUserId } from "../auth.ts";
+import { NOT_A_CUSTOMER, signedInUserId, userIsCustomer } from "../auth.ts";
 import {
   checkoutSignatureValid,
   createOrder,
@@ -29,6 +29,7 @@ async function ownsBooking(userId: string, bookingId: string) {
 paymentRoutes.post("/orders", async (c) => {
   const userId = await signedInUserId(c);
   if (!userId) return c.json({ error: "Please sign in to pay" }, 401);
+  if (!(await userIsCustomer(userId))) return c.json(NOT_A_CUSTOMER, 403);
   if (!razorpayConfigured()) return c.json({ error: "Online payment isn't available yet. Please contact us." }, 503);
 
   const { bookingId } = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
@@ -56,6 +57,7 @@ paymentRoutes.post("/orders", async (c) => {
 paymentRoutes.post("/confirm", async (c) => {
   const userId = await signedInUserId(c);
   if (!userId) return c.json({ error: "Please sign in to pay" }, 401);
+  if (!(await userIsCustomer(userId))) return c.json(NOT_A_CUSTOMER, 403);
 
   const body = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
   const { bookingId, orderId, paymentId, signature } = body;

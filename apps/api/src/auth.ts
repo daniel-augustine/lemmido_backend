@@ -57,6 +57,23 @@ export function userIsHelper(userId: string): Promise<boolean> {
   return userHasRole(userId, "employee");
 }
 
+// Whether this user may book and pay as a customer: customers, and helpers who have
+// added a customer account by signing up. Admins and helper-only accounts can't.
+export async function userIsCustomer(userId: string): Promise<boolean> {
+  const [user] = await db
+    .select({ role: users.role, customerAccount: users.customerAccount })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return user?.role !== "admin" && user?.customerAccount === true;
+}
+
+// The 403 body for a signed-in user without a customer account
+export const NOT_A_CUSTOMER = {
+  error: "This is a helper account. Sign up with your helper username, email and password to book as a customer.",
+  code: "NOT_A_CUSTOMER",
+};
+
 // How long a tracking token works: long enough to keep watching through a job
 const TRACKING_TOKEN_TTL = "12h";
 
