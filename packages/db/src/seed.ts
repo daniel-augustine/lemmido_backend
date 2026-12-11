@@ -61,6 +61,7 @@ async function seed() {
         vehicleSource: "customer",
         pickup: "Thiruvalla",
         destination: "Ernakulam",
+        distanceKm: "74.60",
         dateTime: new Date("2026-12-02T10:00:00.000Z"),
         serviceHrs: "2.0",
         jobStartsAt: new Date("2026-12-02T09:30:00.000Z"),
@@ -78,7 +79,7 @@ async function seed() {
         paymentStatus: "unpaid",
       },
     ])
-    .onConflictDoNothing();
+    .onConflictDoUpdate({ target: bookings.bookingId, set: { distanceKm: sql`excluded.distance_km` } });
 
   console.log("Seed complete");
 }

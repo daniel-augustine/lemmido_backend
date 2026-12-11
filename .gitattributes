@@ -1,0 +1,54 @@
+# Normalize line endings: store every text file as LF in the repository and
+# check it out as LF on every platform (the Unix standard).
+# https://git-scm.com/docs/gitattributes#_text
+* text=auto eol=lf
+
+# Source and config files, listed explicitly so nobody has to guess
+*.ts         text eol=lf
+*.tsx        text eol=lf
+*.js         text eol=lf
+*.jsx        text eol=lf
+*.mjs        text eol=lf
+*.cjs        text eol=lf
+*.json       text eol=lf
+*.css        text eol=lf
+*.scss       text eol=lf
+*.md         text eol=lf
+*.txt        text eol=lf
+*.yml        text eol=lf
+*.yaml       text eol=lf
+*.sql        text eol=lf
+*.html       text eol=lf
+*.svg        text eol=lf
+*.env*       text eol=lf
+*.example    text eol=lf
+
+# Shell scripts must keep LF, otherwise Linux/Docker fails with "bad interpreter"
+*.sh         text eol=lf
+*.bash       text eol=lf
+
+# Docker and git files
+Dockerfile        text eol=lf
+*.dockerignore    text eol=lf
+.gitignore        text eol=lf
+.gitattributes    text eol=lf
+
+# Windows scripts keep CRLF so cmd.exe and PowerShell behave
+*.bat        text eol=crlf
+*.cmd        text eol=crlf
+*.ps1        text eol=crlf
+
+# Binary files: never converted, never diffed
+*.png        binary
+*.jpg        binary
+*.jpeg       binary
+*.gif        binary
+*.webp       binary
+*.avif       binary
+*.ico        binary
+*.woff       binary
+*.woff2      binary
+*.ttf        binary
+*.otf        binary
+*.pdf        binary
+*.zip        binary

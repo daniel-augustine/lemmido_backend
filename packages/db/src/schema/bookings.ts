@@ -50,6 +50,8 @@ export const bookings = pgTable(
     // Route / timing
     pickup: text("pickup"),
     destination: text("destination").notNull(),
+    // All the trip's legs in km, as the route lookup worked them out
+    distanceKm: numeric("distance_km", { precision: 7, scale: 2 }),
     dateTime: timestamp("date_time", { withTimezone: true }).notNull(),
     serviceHrs: numeric("service_hrs", { precision: 4, scale: 1 }),
     jobStartsAt: timestamp("job_starts_at", { withTimezone: true }).notNull(),

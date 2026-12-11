@@ -520,6 +520,7 @@ async function prepareBooking(fields: Record<string, unknown>, airportTransfer =
     description: typeof description === "string" && description.trim() ? description.trim() : null,
     pickup: pickup.trim(),
     destination: destination.trim(),
+    distanceKm: trip.distanceKm.toFixed(2),
     dateTime: start,
     // The driver's waiting time or the companion's service time
     serviceHrs: (trip.onSiteMinutes / 60).toFixed(1),
