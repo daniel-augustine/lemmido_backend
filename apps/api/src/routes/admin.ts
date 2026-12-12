@@ -96,6 +96,11 @@ function jobIsOver(booking: { jobStatus: string; endsAt: Date }) {
 }
 
 const JOB_ENDED = { error: "JOB_ENDED", message: "That job is already over", status: 409 as const };
+const JOB_COMPLETED = {
+  error: "JOB_COMPLETED",
+  message: "A completed job can't be cancelled",
+  status: 409 as const,
+};
 
 // Whether pay_by has ended the hold on a path B booking. The deadline job releases
 // such a helper, so assigning one would be undone within a minute.
@@ -137,11 +142,13 @@ adminRoutes.get("/dashboard", async (c) => {
       serviceType: services.serviceType,
       dateTime: bookings.dateTime,
       destination: bookings.destination,
+      distanceKm: bookings.distanceKm,
       approvalStatus: bookings.approvalStatus,
       jobStatus: bookings.jobStatus,
       overrunStatus: bookings.overrunStatus,
       quoteAmount: bookings.quoteAmount,
       currency: bookings.currency,
+      effortHrs: bookings.effortHrs,
       customerName: customer.name,
       customerPhone: customer.phoneNumber,
       helperName: helper.name,
@@ -162,11 +169,13 @@ adminRoutes.get("/dashboard", async (c) => {
     serviceType: row.serviceType,
     dateTime: row.dateTime,
     destination: row.destination,
+    distanceKm: row.distanceKm,
     approvalStatus: row.approvalStatus,
     jobStatus: row.jobStatus,
     overrunStatus: row.overrunStatus,
     quoteAmount: row.quoteAmount,
     currency: row.currency,
+    effortHrs: row.effortHrs,
     customerName: row.customerName,
     customerPhone: row.customerPhone,
     helperName: row.helperName,
@@ -424,11 +433,18 @@ adminRoutes.post("/bookings/:id/approve", async (c) => {
   const adminId = c.get("adminId");
   const parsed = approveSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json(validationError(parsed.error), 400);
-  const { quote_amount: quoteAmount, currency, helper_id: helperId, overrun_rate: enteredRate } = parsed.data;
+  const { quote_amount: quoteAmount, currency: requestedCurrency, helper_id: helperId, overrun_rate: enteredRate } = parsed.data;
 
-  const payBy = await db.transaction(async (tx) => {
+  const approval = await db.transaction(async (tx) => {
     const [booking] = await tx
-      .select({ jobStartsAt: bookings.jobStartsAt, endsAt: bookings.endsAt, approvalStatus: bookings.approvalStatus, confirmBy: bookings.confirmBy, serviceId: bookings.serviceId })
+      .select({
+        jobStartsAt: bookings.jobStartsAt,
+        endsAt: bookings.endsAt,
+        approvalStatus: bookings.approvalStatus,
+        confirmBy: bookings.confirmBy,
+        serviceId: bookings.serviceId,
+        currency: bookings.currency,
+      })
       .from(bookings)
       .where(eq(bookings.bookingId, bookingId))
       .for("update")
@@ -441,8 +457,11 @@ adminRoutes.post("/bookings/:id/approve", async (c) => {
     if (booking.confirmBy.getTime() <= Date.now()) {
       return { error: "CONFIRM_DEADLINE_PASSED", message: "It's too late to approve this booking", status: 409 as const };
     }
+    if (requestedCurrency !== booking.currency) {
+      return { error: "CURRENCY_MISMATCH", message: `currency: enter the quote in ${booking.currency}, the booking's currency`, status: 409 as const };
+    }
 
-    const serviceRate = await serviceHourlyRate(tx, booking.serviceId, currency);
+    const serviceRate = await serviceHourlyRate(tx, booking.serviceId, booking.currency);
     if (serviceRate !== undefined && enteredRate !== undefined && enteredRate !== serviceRate) {
       return { error: "OVERRUN_RATE_FIXED", message: `overrun_rate: this service's hourly rate is ${serviceRate}, so leave it out`, status: 400 as const };
     }
@@ -460,7 +479,6 @@ adminRoutes.post("/bookings/:id/approve", async (c) => {
       .set({
         approvalStatus: "quoted",
         quoteAmount,
-        currency,
         overrunRate,
         quotedBy: adminId,
         payBy: approvalPayBy,
@@ -469,12 +487,12 @@ adminRoutes.post("/bookings/:id/approve", async (c) => {
       })
       .where(eq(bookings.bookingId, bookingId));
 
-    return { payBy: approvalPayBy, overrunRate };
+    return { payBy: approvalPayBy, overrunRate, currency: booking.currency };
   });
 
-  if ("error" in payBy) return c.json(adminError(payBy.error, payBy.message), payBy.status);
+  if ("error" in approval) return c.json(adminError(approval.error, approval.message), approval.status);
   return c.json({
-    booking: { bookingId, approvalStatus: "quoted", quoteAmount, currency, overrunRate: payBy.overrunRate, helperId, payBy: payBy.payBy },
+    booking: { bookingId, approvalStatus: "quoted", quoteAmount, currency: approval.currency, overrunRate: approval.overrunRate, helperId, payBy: approval.payBy },
   });
 });
 
@@ -564,7 +582,7 @@ adminRoutes.post("/bookings/:id/cancel", async (c) => {
 
   const result = await db.transaction(async (tx) => {
     const [booking] = await tx
-      .select({ approvalStatus: bookings.approvalStatus })
+      .select({ approvalStatus: bookings.approvalStatus, jobStatus: bookings.jobStatus })
       .from(bookings)
       .where(eq(bookings.bookingId, bookingId))
       .for("update")
@@ -573,6 +591,7 @@ adminRoutes.post("/bookings/:id/cancel", async (c) => {
     if (!(bookingsAreOpen as readonly string[]).includes(booking.approvalStatus)) {
       return { error: "INVALID_STATUS", message: "Only an open booking can be cancelled", status: 409 as const };
     }
+    if (booking.jobStatus === "completed") return JOB_COMPLETED;
 
     await tx
       .update(bookings)
@@ -596,11 +615,9 @@ adminRoutes.post("/bookings/:id/cancel", async (c) => {
 async function loadNextAtRiskAlert(tx: Pick<typeof db, "select">, alertId: string) {
   const [alert] = await tx
     .select({
-      alertId: adminAlerts.alertId,
       kind: adminAlerts.kind,
-      bookingId: adminAlerts.bookingId,
       nextBookingId: adminAlerts.nextBookingId,
-      resolvedAt: adminAlerts.resolvedAt,
+      helperId: adminAlerts.helperId,
     })
     .from(adminAlerts)
     .where(and(eq(adminAlerts.alertId, alertId), isNull(adminAlerts.resolvedAt)))
@@ -610,8 +627,14 @@ async function loadNextAtRiskAlert(tx: Pick<typeof db, "select">, alertId: strin
   if (alert.kind !== "next_at_risk" || !alert.nextBookingId) {
     return { error: "NO_NEXT_APPOINTMENT", message: "That alert has no next appointment", status: 409 } as const;
   }
-  return { alert, nextBookingId: alert.nextBookingId } as const;
+  return { nextBookingId: alert.nextBookingId, alertedHelperId: alert.helperId } as const;
 }
+
+const STALE_ALERT = {
+  error: "STALE_ALERT",
+  message: "The next booking is no longer assigned to the helper named in this alert. You can dismiss the alert.",
+  status: 409 as const,
+};
 
 // POST /admin/alerts/:id/change-helper  { helper_id }
 // Reassigns the next appointment and resolves the next_at_risk alert.
@@ -625,7 +648,7 @@ adminRoutes.post("/alerts/:id/change-helper", async (c) => {
   const result = await db.transaction(async (tx) => {
     const loaded = await loadNextAtRiskAlert(tx, alertId);
     if ("error" in loaded) return loaded;
-    const { nextBookingId } = loaded;
+    const { nextBookingId, alertedHelperId } = loaded;
 
     const [booking] = await tx
       .select({ jobStartsAt: bookings.jobStartsAt, endsAt: bookings.endsAt, approvalStatus: bookings.approvalStatus, helperId: bookings.helperId, approvalMode: bookings.approvalMode, payBy: bookings.payBy, jobStatus: bookings.jobStatus })
@@ -639,6 +662,7 @@ adminRoutes.post("/alerts/:id/change-helper", async (c) => {
     }
     if (jobIsOver(booking)) return JOB_ENDED;
     if (holdHasEnded(booking)) return HOLD_ENDED;
+    if (booking.helperId !== alertedHelperId) return STALE_ALERT;
     if (booking.helperId === helperId) {
       return { error: "SAME_HELPER", message: "That helper is already assigned to the next booking", status: 409 as const };
     }
@@ -678,10 +702,10 @@ adminRoutes.post("/alerts/:id/cancel-appointment", async (c) => {
   const result = await db.transaction(async (tx) => {
     const loaded = await loadNextAtRiskAlert(tx, alertId);
     if ("error" in loaded) return loaded;
-    const { nextBookingId } = loaded;
+    const { nextBookingId, alertedHelperId } = loaded;
 
     const [booking] = await tx
-      .select({ approvalStatus: bookings.approvalStatus })
+      .select({ approvalStatus: bookings.approvalStatus, jobStatus: bookings.jobStatus, helperId: bookings.helperId })
       .from(bookings)
       .where(eq(bookings.bookingId, nextBookingId))
       .for("update")
@@ -690,6 +714,8 @@ adminRoutes.post("/alerts/:id/cancel-appointment", async (c) => {
     if (!(bookingsAreOpen as readonly string[]).includes(booking.approvalStatus)) {
       return { error: "INVALID_STATUS", message: "The next booking is no longer open", status: 409 as const };
     }
+    if (booking.jobStatus === "completed") return JOB_COMPLETED;
+    if (booking.helperId !== alertedHelperId) return STALE_ALERT;
 
     await tx
       .update(bookings)

@@ -1,8 +1,9 @@
+import { COUNTRY_CURRENCY } from "@lemmido/shared";
 import { z } from "zod";
 
 export const approveSchema = z.object({
   quote_amount: z.number().int().positive(),
-  currency: z.string().length(3),
+  currency: z.enum(Object.values(COUNTRY_CURRENCY)),
   helper_id: z.string().min(1),
   // Only for a service with no hourly rate; otherwise the service's rate is used
   overrun_rate: z.number().int().positive().optional(),
